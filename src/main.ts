@@ -3,6 +3,7 @@ import { parseChecklist, applyDone, applySkip, applyCapture } from "./lib/checkl
 import { searchSnippets, parseTags, type Snippet } from "./lib/snippets";
 import { SHARED_FOLDERS, sharedMoveTargets, formatSize, stripTxtMarker, tabMoveTargets, isTextName, isImageName, joinSubdir, parentSubdir, type SharedFolder } from "./lib/files";
 import { renderMarkdown, isMarkdownName } from "./lib/markdown";
+import { parsePreviewLayout, shouldClosePreview, hasUnsavedEdits, PREVIEW_LAYOUT_KEY, type PreviewLayout } from "./lib/preview";
 
 interface ProjectInfo { slug: string; name: string; ok: boolean; warnings: string[]; errors: string[] }
 interface Item { text: string; done: boolean }
@@ -82,8 +83,12 @@ let tabFiles: FileEntry[] = [];
 let sharedFolder: SharedFolder = "incoming";
 let sharedFiles: FileEntry[] = [];
 let preview: Preview | null = null;
-let previewCtx: { kind: "tab" | "shared"; location: string; name: string } | null = null;
+let previewCtx: { kind: "tab" | "shared" | "agents"; location: string; name: string } | null = null;
 let previewMode: "render" | "source" | "edit" = "source";
+// Modal overlay by default; split = list left / preview right. Remembered.
+let previewLayout: PreviewLayout = parsePreviewLayout(
+  (() => { try { return localStorage.getItem(PREVIEW_LAYOUT_KEY); } catch { return null; } })());
+let previewJustOpened = false;
 let listNote = "";
 type Undo =
   | { type: "move-tab"; name: string; from: string; to: string }
@@ -115,7 +120,7 @@ async function refresh() {
 }
 
 async function loadTabFiles() {
-  preview = null; listNote = "";
+  preview = null; previewCtx = null; listNote = "";
   if (!fileTab) { tabFiles = []; render(); return; }
   try {
     tabFiles = invokeFn
@@ -134,7 +139,7 @@ async function loadTabFiles() {
 }
 
 async function loadShared() {
-  preview = null; listNote = "";
+  preview = null; previewCtx = null; listNote = "";
   try {
     sharedFiles = invokeFn
       ? await invokeFn("list_shared", { slug: current.slug, folder: sharedFolder })
@@ -144,7 +149,7 @@ async function loadShared() {
 }
 
 async function openTab(tab: UiTab) {
-  uiTab = tab;
+  uiTab = tab; preview = null; previewCtx = null;
   if (tab === "files") return loadTabFiles();
   if (tab === "shared") return loadShared();
   render();
@@ -186,6 +191,31 @@ async function showPreview(kind: "tab" | "shared", name: string) {
           editable: isTextName(name), image: null,
           note: demoText[name] ? "" : "Binary file — no text preview." };
   } catch (e) { preview = { title: name, text: "", note: String(e), path: "", editable: false }; }
+  previewJustOpened = true;
+  render();
+}
+
+function showAgentsPreview() {
+  previewCtx = { kind: "agents", location: current.slug, name: "AGENTS.md" };
+  previewMode = "render";
+  preview = { title: "AGENTS.md — assistant scope", text: state.agents_preview,
+    note: "", path: "AGENTS.md", editable: false, image: null };
+  previewJustOpened = true;
+  render();
+}
+
+function closePreview(confirmUnsaved = true) {
+  if (!preview) return;
+  const editorText = document.querySelector<HTMLTextAreaElement>("#editor")?.value ?? null;
+  if (confirmUnsaved && hasUnsavedEdits(previewMode, editorText, preview.text)
+      && !window.confirm("Discard unsaved edits?")) return;
+  preview = null; previewCtx = null; previewMode = "source";
+  render();
+}
+
+function setPreviewLayout(layout: PreviewLayout) {
+  previewLayout = layout;
+  try { localStorage.setItem(PREVIEW_LAYOUT_KEY, layout); } catch { /* private mode */ }
   render();
 }
 
@@ -209,7 +239,7 @@ async function moveShared(name: string, dest: SharedFolder, confirm = true, reco
   try {
     if (invokeFn) sharedFiles = await invokeFn("move_shared", { slug: current.slug, folder: from, name, dest });
     else { demoMove("shared", from, dest, name); sharedFiles = demoShared[from]; }
-    preview = null;
+    preview = null; previewCtx = null;
     if (record) lastUndo = { label: `Moved ${name} → ${dest}.`, undo: { type: "move-shared", name, from, to: dest } };
     toast = `Moved ${name} → ${dest}.`;
   } catch (e) { toast = String(e); }
@@ -222,7 +252,7 @@ async function moveTabFile(name: string, destTab: string, confirm = true, record
   try {
     if (invokeFn) tabFiles = await invokeFn("move_tab_file", { slug: current.slug, tab: from, name, destTab });
     else { demoMove("tab", from, destTab, name); tabFiles = demoTabFiles[from]; }
-    preview = null;
+    preview = null; previewCtx = null;
     if (record) lastUndo = { label: `Moved ${name} → ${destTab}.`, undo: { type: "move-tab", name, from, to: destTab } };
     toast = `Moved ${name} → ${destTab}.`;
   } catch (e) { toast = String(e); }
@@ -243,7 +273,7 @@ async function renameFile(kind: "tab" | "shared", name: string, newName: string,
       if (demoText[name] !== undefined) { demoText[newName] = demoText[name]; delete demoText[name]; }
       setFiles(kind, list);
     }
-    preview = null;
+    preview = null; previewCtx = null;
     if (record) lastUndo = { label: `Renamed ${name} → ${newName}.`,
       undo: { type: "rename", kind, location, from: name, to: newName } };
     toast = `Renamed ${name} → ${newName}.`;
@@ -267,7 +297,7 @@ async function archiveFile(kind: "tab" | "shared", name: string, bucket: "archiv
       demoStored[stored] = list.splice(i, 1)[0];
       setFiles(kind, list);
     }
-    preview = null;
+    preview = null; previewCtx = null;
     lastUndo = { label: `${bucket === "trash" ? "Trashed" : "Archived"} ${name}.`,
       undo: { type: "stored", kind, location, name, bucket, stored } };
     toast = lastUndo.label;
@@ -323,7 +353,7 @@ async function copyPath(kind: "tab" | "shared", name: string) {
 function fileRows(files: FileEntry[], kind: "tab" | "shared"): string {
   if (!files.length) return `<ul class="rows"><li class="muted">Empty.</li></ul>`;
   return `<ul class="rows">${files.map((f) => `
-    <li tabindex="0" class="fileRow" ${!f.is_dir && !(kind === "tab" && fileSubdir) ? `draggable="true" data-drag="${esc(f.name)}" data-drag-kind="${kind}"` : ""}
+    <li tabindex="0" class="fileRow${previewCtx?.kind === kind && previewCtx.name === f.name ? " selected" : ""}" ${!f.is_dir && !(kind === "tab" && fileSubdir) ? `draggable="true" data-drag="${esc(f.name)}" data-drag-kind="${kind}"` : ""}
         data-ctx-kind="${kind}" data-ctx-name="${esc(f.name)}" data-ctx-size="${f.size}" data-ctx-dir="${f.is_dir}">
       ${kind === "tab" && thumbs[f.name] ? `<img class="thumb" src="${thumbs[f.name]}" alt="" />` : ""}
       <button class="linkBtn" ${f.is_dir && kind === "tab" ? `data-open-dir="${esc(f.name)}"` : `data-preview-kind="${kind}" data-preview-name="${esc(f.name)}"`}>${f.is_dir ? "▸" : "·"} ${esc(f.name)}</button>
@@ -335,9 +365,15 @@ function fileRows(files: FileEntry[], kind: "tab" | "shared"): string {
     </li>`).join("")}</ul>`;
 }
 
-function previewHtml(): string {
+function layoutToggleHtml(): string {
+  const btn = (l: PreviewLayout, label: string) =>
+    `<button class="mini ${previewLayout === l ? "on" : ""}" data-layout="${l}" aria-pressed="${previewLayout === l}">${label}</button>`;
+  return `<span class="layoutToggle" role="group" aria-label="Preview layout">${btn("modal", "Modal")}${btn("split", "Split")}</span>`;
+}
+
+function previewInnerHtml(): string {
   if (!preview || !previewCtx) return "";
-  const md = isMarkdownName(preview.title);
+  const md = isMarkdownName(previewCtx.name);
   const modeBtn = (m: typeof previewMode, label: string) =>
     `<button class="mini ${previewMode === m ? "on" : ""}" data-pmode="${m}">${label}</button>`;
   const body = preview.image
@@ -348,13 +384,39 @@ function previewHtml(): string {
     : previewMode === "render" && md
       ? `<div class="md">${renderMarkdown(preview.text)}</div>`
       : preview.text ? `<pre>${esc(preview.text)}</pre>` : "";
-  return `<div class="preview"><div class="label">${esc(preview.title)}</div>
-    <div class="chips">
-      ${preview.image ? "" : `${md ? modeBtn("render", "Render") : ""}${modeBtn("source", "Source")}`}
-      ${preview.editable ? modeBtn("edit", "Edit") : ""}
-      ${preview.text ? `<button class="mini" id="copyAllBtn">Copy all</button>` : ""}
+  return `<div class="previewHead">
+      <div><div class="label">${esc(preview.title)}</div>
+      ${preview.path ? `<div class="muted previewPath">${esc(preview.path)}</div>` : ""}</div>
+      <div class="chips previewBtns">
+        ${preview.image ? "" : `${md ? modeBtn("render", "Render") : ""}${modeBtn("source", "Source")}`}
+        ${preview.editable ? modeBtn("edit", "Edit") : ""}
+        ${preview.text ? `<button class="mini" id="copyAllBtn">Copy all</button>` : ""}
+        ${layoutToggleHtml()}
+        <button class="mini" id="closePreviewBtn" title="Close (Esc)">Close ✕</button>
+      </div>
     </div>
-    ${preview.note ? `<p class="status">${esc(preview.note)}</p>` : ""}${body}</div>`;
+    ${preview.note ? `<p class="status">${esc(preview.note)}</p>` : ""}${body}`;
+}
+
+/** Split mode: preview pane beside the list. Modal mode: nothing inline. */
+function splitPreviewHtml(): string {
+  if (!preview || previewLayout !== "split") return "";
+  return `<aside class="preview previewPane" aria-label="Preview">${previewInnerHtml()}</aside>`;
+}
+
+/** Modal mode: overlay dialog, backdrop/Esc/Close dismiss. */
+function modalPreviewHtml(): string {
+  if (!preview || previewLayout !== "modal") return "";
+  return `<div class="modalBackdrop" id="modalBackdrop">
+    <div class="modalCard preview" role="dialog" aria-modal="true" aria-label="${esc(preview.title)}">
+      ${previewInnerHtml()}
+    </div></div>`;
+}
+
+/** Wrap list (+ optional contact sheet) and, in split mode, the preview pane. */
+function listWithPreviewHtml(listHtml: string): string {
+  if (!preview || previewLayout !== "split") return listHtml;
+  return `<div class="splitWrap"><div class="splitList">${listHtml}</div>${splitPreviewHtml()}</div>`;
 }
 
 function contactSheetHtml(): string {
@@ -400,8 +462,8 @@ function panelHtml(keep: { search: string }): string {
         || `<span class="muted">No tabs in config.</span>`}</div>
       ${fileSubdir ? `<div class="chips"><button class="chip" id="upDir">↑ Up</button><span class="muted">${esc(fileTab)} / ${esc(fileSubdir)}</span></div>` : ""}
       ${listNote ? `<p class="status">${esc(listNote)}</p>` : ""}
-      ${contactSheetHtml()}
-      ${fileRows(tabFiles, "tab")}${previewHtml()}
+      <div class="chips"><span class="muted">Click a file to preview</span>${layoutToggleHtml()}</div>
+      ${listWithPreviewHtml(`${contactSheetHtml()}${fileRows(tabFiles, "tab")}`)}
       <p class="status">Drag a file onto a tab chip, or right-click for move/rename/archive/trash. Moves confirm, never overwrite.</p>`;
     case "snippets": {
       const shown = searchSnippets(snippets, keep.search);
@@ -418,14 +480,17 @@ function panelHtml(keep: { search: string }): string {
       </div>`;
     }
     case "agents": return state.agents_exists
-      ? `<div class="preview"><div class="label">AGENTS.md — assistant scope</div><pre>${esc(state.agents_preview)}</pre></div>`
+      ? `<div class="chips"><button id="openAgentsBtn">Open AGENTS.md</button>${layoutToggleHtml()}</div>
+         ${listWithPreviewHtml(`<ul class="rows"><li tabindex="0" class="fileRow${previewCtx?.kind === "agents" ? " selected" : ""}">
+           <button class="linkBtn" id="openAgentsRow">· AGENTS.md</button><span class="muted">assistant scope</span></li></ul>`)}`
       : `<p class="status">No AGENTS.md in project root.</p>`;
     case "shared": return `
       <div class="chips">${SHARED_FOLDERS.map((f) =>
         `<button class="chip ${f === sharedFolder ? "on" : ""}" data-shared="${f}" data-drop="${f}">${f}</button>`).join("")}
         <span class="muted">${esc(state.shared_root ?? "no [shared] root in config")}</span></div>
       ${listNote ? `<p class="status">${esc(listNote)}</p>` : ""}
-      ${fileRows(sharedFiles, "shared")}${previewHtml()}
+      <div class="chips"><span class="muted">Click a file to preview</span>${layoutToggleHtml()}</div>
+      ${listWithPreviewHtml(fileRows(sharedFiles, "shared"))}
       <p class="status">Drag a file onto a folder chip, or use its → buttons. Moves confirm, never overwrite.</p>`;
   }
 }
@@ -434,6 +499,8 @@ function render() {
   const keep = {
     capture: document.querySelector<HTMLInputElement>("#capture")?.value ?? "",
     search: document.querySelector<HTMLInputElement>("#snipSearch")?.value ?? "",
+    editor: previewMode === "edit"
+      ? document.querySelector<HTMLTextAreaElement>("#editor")?.value ?? null : null,
   };
   const tabBtn = (id: UiTab, label: string, badge = "") =>
     `<button role="tab" aria-selected="${uiTab === id}" class="tabBtn ${uiTab === id ? "on" : ""}" data-uitab="${id}">${label}${badge ? ` <span class="badge">${badge}</span>` : ""}</button>`;
@@ -474,11 +541,19 @@ function render() {
     ${tabBtn("shared", "Shared")}
   </nav>
   </div>
-  <main class="panel">${panelHtml(keep)}</main>${ctxMenuHtml()}`;
+  <main class="panel">${panelHtml(keep)}</main>${modalPreviewHtml()}${ctxMenuHtml()}`;
   tick();
+  if (keep.editor !== null) {
+    const ed = document.querySelector<HTMLTextAreaElement>("#editor");
+    if (ed) ed.value = keep.editor;
+  }
+  if (previewJustOpened) {
+    previewJustOpened = false;
+    document.querySelector<HTMLButtonElement>("#closePreviewBtn")?.focus();
+  }
   document.querySelector<HTMLSelectElement>("#picker")!.onchange = (e) => {
     current = projects.find((p) => p.slug === (e.target as HTMLSelectElement).value) ?? current;
-    viewing = null; preview = null; fileSubdir = "";
+    viewing = null; preview = null; previewCtx = null; fileSubdir = "";
     refresh().then(() => { if (uiTab === "files") loadTabFiles(); if (uiTab === "shared") loadShared(); });
   };
   document.querySelector<HTMLSelectElement>("#milestone")!.onchange = (e) => {
@@ -569,7 +644,19 @@ function render() {
   app.querySelectorAll<HTMLButtonElement>("[data-pmode]").forEach((b) =>
     b.onclick = () => { previewMode = b.dataset.pmode as typeof previewMode; render(); });
   const copyAll = document.querySelector<HTMLButtonElement>("#copyAllBtn");
-  if (copyAll && previewCtx) copyAll.onclick = () => copyContents(previewCtx!.kind, previewCtx!.name);
+  if (copyAll && previewCtx) copyAll.onclick = () =>
+    previewCtx!.kind === "agents" ? copyText(preview?.text ?? "")
+                                  : copyContents(previewCtx!.kind, previewCtx!.name);
+  app.querySelectorAll<HTMLButtonElement>("[data-layout]").forEach((b) =>
+    b.onclick = () => setPreviewLayout(b.dataset.layout as PreviewLayout));
+  const closeBtn = document.querySelector<HTMLButtonElement>("#closePreviewBtn");
+  if (closeBtn) closeBtn.onclick = () => closePreview();
+  const backdrop = document.querySelector<HTMLElement>("#modalBackdrop");
+  if (backdrop) backdrop.onclick = (e) => { if (e.target === backdrop) closePreview(); };
+  const openAgents = document.querySelector<HTMLButtonElement>("#openAgentsBtn");
+  if (openAgents) openAgents.onclick = () => showAgentsPreview();
+  const openAgentsRow = document.querySelector<HTMLButtonElement>("#openAgentsRow");
+  if (openAgentsRow) openAgentsRow.onclick = () => showAgentsPreview();
   const saveBtn = document.querySelector<HTMLButtonElement>("#saveBtn");
   if (saveBtn && previewCtx) saveBtn.onclick = async () => {
     const text = document.querySelector<HTMLTextAreaElement>("#editor")!.value;
@@ -624,6 +711,9 @@ function tick() {
   const s = Math.floor((Date.now() - started) / 1000);
   el.textContent = `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
 }
+document.addEventListener("keydown", (e) => {
+  if (shouldClosePreview(e.key, !!preview)) { e.preventDefault(); closePreview(); }
+});
 document.addEventListener("click", (e) => {
   if (ctxMenu && !(e.target as HTMLElement).closest(".ctxMenu")) { ctxMenu = null; render(); }
 });

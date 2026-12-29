@@ -5,6 +5,8 @@ Working Colony Drift version first; portable/open-source last (M6).
 Standard folder: `TODO.md` (state), `AGENTS.md` (assistant scope), `milestones/M*.md` (per-milestone scope/acceptance).
 
 ## Now
+- [x] File preview modal + split option: click opens modal overlay (render/source/edit/copy, Esc/backdrop/Close, unsaved-edit confirm); Modal/Split toggle remembered (localStorage), split = list left / preview right sticky, own scroll; Files/Shared/AGENTS (logic tested 17/17, build pass, PC verify pending)
+- [ ] Preview modal/split PC verify: run.cmd, click LoreCodex .md + ArtPool image + Shared file + AGENTS, toggle Split, reopen app (remembered), Esc close
 - [ ] UI tabs PC verify: Checklist/Files/Snippets/AGENTS/Shared under NOW bar, shared move/drag on real C:\srv\shared
 - [x] UI tabs under NOW bar (pinned header/NOW/capture; default Checklist; Files=config tabs list+preview, Shared=incoming/outgoing/archive list+preview+confirm move/drag, no overwrite; logic tested, PC verify pending)
 - [ ] M2 PC verify: cargo test + npm run tauri dev, Done/Skip/capture/snippets on real files

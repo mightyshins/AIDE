@@ -112,3 +112,21 @@ test("image names + safe subdir navigation", () => {
   assert.equal(parentSubdir("a/b"), "a");
   assert.equal(parentSubdir("a"), "");
 });
+
+import { parsePreviewLayout, togglePreviewLayout, shouldClosePreview, hasUnsavedEdits } from "../src/lib/preview.ts";
+test("preview layout: modal default, split remembered value, toggle", () => {
+  assert.equal(parsePreviewLayout(null), "modal");
+  assert.equal(parsePreviewLayout("bogus"), "modal");
+  assert.equal(parsePreviewLayout("split"), "split");
+  assert.equal(togglePreviewLayout("modal"), "split");
+  assert.equal(togglePreviewLayout("split"), "modal");
+});
+test("preview close: Esc only when open; unsaved edit detection", () => {
+  assert.equal(shouldClosePreview("Escape", true), true);
+  assert.equal(shouldClosePreview("Escape", false), false);
+  assert.equal(shouldClosePreview("Enter", true), false);
+  assert.equal(hasUnsavedEdits("edit", "changed", "orig"), true);
+  assert.equal(hasUnsavedEdits("edit", "orig", "orig"), false);
+  assert.equal(hasUnsavedEdits("render", "changed", "orig"), false);
+  assert.equal(hasUnsavedEdits("edit", null, "orig"), false);
+});
