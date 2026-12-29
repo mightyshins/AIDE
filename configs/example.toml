@@ -1,5 +1,7 @@
 # AIDE example project config — sanitized template, safe to commit.
-# Copy to configs/<your-project>.toml (gitignored) and edit the paths.
+# Copy to configs/<your-project>.toml (dev, gitignored) or
+# %APPDATA%\AIDE\configs\<your-project>.toml (installed; seeded there
+# on first run) and edit the paths.
 # AIDE skips example.toml itself; it never appears in the project picker.
 # Config is code-adjacent: actions run argv arrays (never shell strings),
 # and every path must sit inside root/extra_roots (the whitelist).

@@ -12,3 +12,5 @@ logs/
 # Local project configs (personal paths/hosts); example stays tracked
 configs/*.toml
 !configs/example.toml
+.aide-data/
+*.msi

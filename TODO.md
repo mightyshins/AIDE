@@ -33,7 +33,9 @@ Standard folder: `TODO.md` (state), `AGENTS.md` (assistant scope), `milestones/M
 - [ ] M4 PC verify + **working version declared** by Matty: test.cmd/run.cmd, Colony checklist NEXT = overnight, browse M1–M19, ArtPool outgoing → subfolder contact sheet, LoreCodex edit
 - [x] M5: logo header (public/logo.png) + Actions tab — argv-only action jobs with human log names (run-<name>-YYYY-MM-DD-HHMM.log), detached Unity, timeout kill, shell interpreters refused; LoreCodex deploy dry-run-first (ssh find listing, plan stored) then confirm + scp -p newer-only via config ssh_key (BatchMode, no credentials); housekeeping move_glob confirm/never-overwrite/undo; notifications bell (watched tabs + shared incoming + job finish, seed-on-first-run, mark read) + NOW strip shows running jobs (logic tested 20/20, build pass, Rust PC verify pending)
 - [ ] M5 PC verify: test.cmd/run.cmd, logo in header, Git status action + log, deploy Dry-run (dagon alias/key) then Deploy, bell after touching ArtPool incoming
-- [ ] M6: packaging, portable, open-source prep
+- [x] M6: bundle config NSIS (per-user) + MSI, icon set 32/128/128@2x/icon.png/icon.ico, build.cmd.txt, first-run %APPDATA%\AIDE\configs fallback + seeded example.toml, README install/standard-folder/screenshots placeholder, CONTRIBUTING/SECURITY/CHANGELOG/LICENSE, version 0.1.0 in package/Cargo/tauri.conf (npm test 20/20, build pass, Rust/installer PC verify pending; private still, no publish)
+- [ ] M6 PC verify: build.cmd -> NSIS+MSI installers, install NSIS, first run seeds %APPDATA%\AIDE\configs\example.toml, copy+edit config, app loads project
+- [ ] M6 public-release gates (not now): name-collision check, CSP tighten, code signing decision, screenshots, public repo decision
 
 ## Known issues
 - [x] Colony checklist path fixed to standard folder (TODO.md + milestones/M{n}.md)

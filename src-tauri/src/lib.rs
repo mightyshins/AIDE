@@ -49,12 +49,53 @@ struct StoredInfo { files: Vec<FileEntry>, stored_name: String, bucket: String }
 struct Snippet { id: String, title: String, body: String,
     #[serde(default)] tags: Vec<String>, #[serde(default)] project: String }
 
+/// Sanitized template seeded on first run (installed build, no dev configs).
+const EXAMPLE_CONFIG: &str = include_str!("../../configs/example.toml");
+
+fn appdata_config_dir() -> Option<PathBuf> {
+    std::env::var("APPDATA").ok()
+        .map(|app| PathBuf::from(app).join("AIDE").join("configs"))
+}
+
+/// True when dir holds at least one real project config (not the template).
+fn dir_has_project_config(dir: &Path) -> bool {
+    std::fs::read_dir(dir).map(|rd| rd.flatten().any(|e| {
+        let p = e.path();
+        p.extension().map(|x| x == "toml").unwrap_or(false)
+            && p.file_name().map(|x| x != "example.toml").unwrap_or(false)
+    })).unwrap_or(false)
+}
+
+/// Resolution order: AIDE_CONFIG_DIR (caller) > %APPDATA%\\AIDE\\configs when
+/// it has project configs > dev-tree configs/ > %APPDATA%\\AIDE\\configs
+/// (first-run fallback, seeded by caller) > dev path.
+fn pick_config_dir(dev: PathBuf, dev_exists: bool,
+                   appdata: Option<PathBuf>, appdata_has_projects: bool) -> PathBuf {
+    if appdata_has_projects {
+        if let Some(app) = appdata { return app; }
+    }
+    if dev_exists { return dev; }
+    appdata.unwrap_or(dev)
+}
+
+/// First run: create the config dir and seed example.toml. Never overwrites.
+fn ensure_first_run_config(dir: &Path) {
+    let _ = std::fs::create_dir_all(dir);
+    let example = dir.join("example.toml");
+    if !example.exists() { let _ = std::fs::write(&example, EXAMPLE_CONFIG); }
+}
+
 fn config_dir() -> PathBuf {
     if let Ok(d) = std::env::var("AIDE_CONFIG_DIR") { return PathBuf::from(d); }
     let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("configs");
-    if dev.exists() { return dev; }
-    if let Ok(app) = std::env::var("APPDATA") { return PathBuf::from(app).join("AIDE").join("projects"); }
-    dev
+    let appdata = appdata_config_dir();
+    let has = appdata.as_deref().map(dir_has_project_config).unwrap_or(false);
+    let picked = pick_config_dir(dev.clone(), dev.exists(), appdata.clone(), has);
+    // Installed build fell back to APPDATA: seed it so first run has a template.
+    if Some(&picked) == appdata.as_ref() && !dev.exists() {
+        ensure_first_run_config(&picked);
+    }
+    picked
 }
 
 pub(crate) fn data_dir() -> PathBuf {
@@ -770,6 +811,20 @@ mod tests {
         assert!(subdir_path(Path::new("/x"), "Moonveil/sub").is_ok());
         assert!(subdir_path(Path::new("/x"), "../etc").is_err());
         assert!(subdir_path(Path::new("/x"), "a\\b").is_err());
+    }
+    #[test]
+    fn config_dir_pick_order() {
+        let dev = PathBuf::from("dev/configs");
+        let app = PathBuf::from("appdata/AIDE/configs");
+        // APPDATA with project configs wins (installed build in use).
+        assert_eq!(pick_config_dir(dev.clone(), true, Some(app.clone()), true), app);
+        // Dev tree wins while APPDATA is empty/absent (Matty's checkout).
+        assert_eq!(pick_config_dir(dev.clone(), true, Some(app.clone()), false), dev);
+        // No dev tree: APPDATA fallback (first run, seeded).
+        assert_eq!(pick_config_dir(dev.clone(), false, Some(app.clone()), false), app);
+        // No APPDATA either: dev path (degraded, no crash).
+        assert_eq!(pick_config_dir(dev.clone(), false, None, false), dev);
+        assert!(EXAMPLE_CONFIG.contains("schema_version"));
     }
     #[test]
     fn milestone_name_parse() {

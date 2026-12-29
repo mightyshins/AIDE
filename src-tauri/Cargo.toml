@@ -2,6 +2,8 @@
 name = "aide"
 version = "0.1.0"
 edition = "2021"
+description = "AIDE - local-first, ADHD-friendly project hub"
+license = "MIT"
 
 [lib]
 name = "aide_lib"

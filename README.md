@@ -1,35 +1,125 @@
 # AIDE
 
-Adaptive Intelligence for Daily Efficiency in workspace — local-first, ADHD-friendly project hub. Now/Next, capture, snippets, file tabs. Tauri.
+![AIDE logo](assets/logo.png)
 
-Status: **M5 implemented, PC verify pending** (standard folder, Done/Skip/capture/snippets, files/markdown/modal+split, Colony config, actions/deploy/notifications, logo header). Design: `docs/M0-design.md`. Private working version first; portable/open-source later.
+**Adaptive Intelligence for Daily Efficiency in workspace** — a local-first,
+ADHD-friendly project hub. One clear NEXT, visible state, low-friction
+capture. No accounts, no telemetry, no streaks, no shame.
 
-## Prerequisites (Windows)
+Status: **0.1.0, private working version** (M0–M5 implemented, M6 packaging
+in progress; PC verification ongoing). Not yet a public release.
 
-- Node 20+ (`node --version`)
-- Rust stable via rustup (`rustc --version`, `cargo --version`) — https://rustup.rs
-- Microsoft C++ Build Tools (MSVC) — rustup prompts / Visual Studio installer "Desktop development with C++"
-- WebView2 runtime (present on Windows 11)
+## Screenshots
 
-## Run
+<!-- Placeholder: drop PNGs in docs/screenshots/ and link them here.
+     Wanted: Checklist/NOW bar, Files modal+split, Actions, Shared. -->
+_Screenshots coming with the first packaged build — see
+`docs/screenshots/`._
+
+## What it does
+
+- **Now/Next strip** pinned on top: what's running, the single next
+  checklist item, **Done** / **Skip** (persistent, backed up, no shame).
+- **Quick capture** straight into your project's `TODO.md`.
+- **Tabs under the NOW bar**: Checklist · Files · Snippets · AGENTS ·
+  Shared · Actions. One panel at a time — less noise.
+- **Files**: zebra-row lists (alternating backgrounds, accessibility
+  default), image contact sheets, subfolder browsing, markdown
+  render/source/edit in a modal or horizontal split view, drag between
+  tabs, right-click copy path/name/contents, rename, archive/trash with
+  Undo. Never overwrites.
+- **Shared**: `incoming/` · `outgoing/` · `archive/` exchange folder for
+  working with an assistant/agent; confirm-move or drag, never overwrite.
+- **Snippets**: global store, search/copy, project tags.
+- **Actions**: config-defined buttons run as argv arrays (never shell
+  strings) with human-named logs. **Deploy** is dry-run-first,
+  newer-only, confirm-gated. Housekeeping moves with Undo.
+- **Notifications**: bell for watched-folder changes and finished jobs;
+  seeds on first run so you don't get flooded.
+
+## The standard folder
+
+AIDE reads plain files in your project — no database copy of your content:
+
+```
+my-project/
+  TODO.md            # current state + checkboxes (Now/Next source)
+  AGENTS.md          # assistant scope/rules (optional, previewed in-app)
+  milestones/
+    M0.md … M{n}.md  # per-milestone scope, checklist, acceptance
+```
+
+Checklist items are ordinary markdown: `- [ ] todo`, `- [x] done`
+(`- []` also accepted). Done/Skip edit the file in place with a `.bak`
+backup and atomic write. Browse other milestones read-only from the
+picker; only the current milestone is editable via Done/Skip.
+
+## Install (Windows)
+
+Packaged installers (NSIS `.exe` / MSI) are produced by `build.cmd`
+(see Build below) into `src-tauri/target/release/bundle/`. The NSIS
+installer is per-user (no admin) and downloads the WebView2 bootstrapper
+if needed. **First packaged build is not yet PC-verified** — until then,
+run from source.
+
+### First run / config
+
+On first run of an installed build, AIDE creates
+`%APPDATA%\AIDE\configs\` and seeds `example.toml` there. Copy it to
+`%APPDATA%\AIDE\configs\<your-project>.toml`, edit the paths, restart
+AIDE. App state (snippets, logs, archive/trash, notifications) lives in
+`%APPDATA%\AIDE\`.
+
+Config resolution order: `AIDE_CONFIG_DIR` env var →
+`%APPDATA%\AIDE\configs\` (when it holds project configs) → dev-tree
+`configs/` → `%APPDATA%\AIDE\configs\` (first-run fallback).
+`AIDE_DATA_DIR` overrides the state dir. Personal configs are gitignored;
+`configs/example.toml` is the tracked sanitized template.
+
+> **Config is code-adjacent.** Actions run the argv arrays you write, and
+> every path must sit inside the project's `root`/`extra_roots`
+> whitelist — AIDE re-checks that in Rust on every command, including
+> symlink/`..` escapes. Only use configs you trust. Deploy `ssh_key` is
+> a path handed to system ssh/scp; AIDE never reads or stores
+> credentials. See `SECURITY.md`.
+
+## Run from source
+
+Prerequisites: Node 20+, Rust stable via [rustup](https://rustup.rs),
+Microsoft C++ Build Tools (MSVC), WebView2 (present on Windows 11).
 
 ```powershell
-cd C:\srv\workspace\AIDE
+cd C:\path\to\AIDE
 npm install
 npm run tauri dev
 ```
 
-Browser-only preview (demo data, no Tauri): `npm run dev` → http://localhost:1420
+Or rename `run.cmd.txt` → `run.cmd` and double-click (it puts cargo on
+PATH). Browser-only demo preview: `npm run dev` → http://localhost:1420
 
-Tests (TS logic mirror): `npm test`
-Rust validator/whitelist tests: `cd src-tauri; cargo test`
+## Test / build
 
-## Config
+```powershell
+npm test                                   # TS logic mirror tests
+cargo test --manifest-path src-tauri\Cargo.toml
+npm run build                              # tsc + vite
+npm run tauri build                        # NSIS + MSI installers
+```
 
-Project configs are TOML in `configs/` during development, or set `AIDE_CONFIG_DIR` to a folder of `.toml` files. Local configs are gitignored (personal paths/hosts); copy the tracked sanitized template `configs/example.toml` to `configs/<your-project>.toml` and edit it. Schema + validation rules: `docs/M0-design.md` §2. Invalid configs load degraded with named errors; missing paths warn, never crash.
+Or rename `test.cmd.txt` / `build.cmd.txt` to `.cmd`. First
+`tauri build` downloads NSIS/WiX bundler tooling. If the build fails
+with "Access is denied" on `aide.exe`, an old AIDE is still running:
+`taskkill /IM aide.exe /F`.
 
 ## Milestones
 
-M0 design ✓ · M1 shell+validator · M2 checklist/snippets · M3 file tabs/zebra/markdown · M4 Colony working version · M5 actions/deploy/notifications (implemented, PC verify pending) · M6 portable/open-source later.
+M0 design ✓ · M1 shell+validator ✓ · M2 standard folder/Done/Skip/
+capture/snippets ✓ · M3 files/markdown/modal+split ✓ · M4 Colony Drift
+working version ✓ · M5 actions/deploy/notifications ✓ · M6 packaging/
+open-source prep (in progress, private). Detail: `milestones/`,
+state: `TODO.md`, assistant scope: `AGENTS.md`.
 
-Deploy note: `ssh_key` in config is a path handed to system ssh/scp (`-i`, BatchMode); AIDE never reads or stores credentials. Deploy target host must resolve via `~/.ssh/config`.
+## License
+
+MIT — see `LICENSE`. Private for now; public release is a later,
+explicit decision.
