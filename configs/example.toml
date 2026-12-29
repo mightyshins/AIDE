@@ -16,8 +16,7 @@ extra_roots = ["C:\\path\\to\\shared"]
 accent = "#3b82f6"
 
 # Optional shared exchange folder (incoming/outgoing/archive).
-[shared]
-root = "C:\\path\\to\\shared"
+ # Omit [shared] to use the project root.
 
 [[tabs]]
 name = "Docs"
@@ -41,7 +40,7 @@ path = "TODO.md"
 capture_section = "Capture"
 
 [checklist.milestones]
-pattern = "milestones\\M{n}.md"
+pattern = "skills\\milestones\\M{n}.md"
 range = [0, 6]
 current = 0
 

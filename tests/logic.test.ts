@@ -29,7 +29,7 @@ test("whitelist dotdot + prefix trick", () => {
   assert.equal(isInsideWhitelist("C:\\srv\\project-evil\\x", ["C:\\srv\\project"]), false);
 });
 import { applyDone, applySkip, applyCapture, milestoneNumber } from "../src/lib/checklist.ts";
-import { searchSnippets, parseTags } from "../src/lib/snippets.ts";
+import { searchSnippets, parseTags, removeSnippet, updateSnippet } from "../src/lib/snippets.ts";
 
 test("applyDone marks first open incl - [] style, null when clear", () => {
   assert.equal(applyDone("- [x] a\n- [] b\n- [ ] c\n"), "- [x] a\n- [x] b\n- [ ] c\n");
@@ -57,11 +57,20 @@ test("snippets search + tags", () => {
   assert.equal(searchSnippets(list, "").length, 2);
   assert.deepEqual(parseTags("Rust, tauri rust"), ["rust", "tauri"]);
 });
+test("snippets edit + delete remove from state", () => {
+  const list = [{ id: "seed-a", title: "Seed", body: "a", tags: [], project: "aide" },
+    { id: "s1", title: "Mine", body: "b", tags: ["x"], project: "frank" }];
+  assert.deepEqual(removeSnippet(list, "seed-a").map((s) => s.id), ["s1"]);
+  const edited = updateSnippet(list, "s1", { title: " Mine2 ", body: "b2", tags: ["y"] })!;
+  assert.equal(edited[1].title, "Mine2");
+  assert.equal(edited[1].project, "frank");
+  assert.equal(updateSnippet(list, "gone", { title: "t", body: "b", tags: [] }), null);
+});
 import { sharedMoveTargets, isSharedFolder, isTextName, formatSize, isPlainFilename } from "../src/lib/files.ts";
 
 test("shared folders: move targets exclude current, guard rejects others", () => {
-  assert.deepEqual(sharedMoveTargets("incoming"), ["outgoing", "archive"]);
-  assert.deepEqual(sharedMoveTargets("archive"), ["incoming", "outgoing"]);
+  assert.deepEqual(sharedMoveTargets("incoming"), ["incoming/read", "approved", "archive"]);
+  assert.deepEqual(sharedMoveTargets("archive"), []);
   assert.equal(isSharedFolder("scratch"), false);
   assert.equal(isSharedFolder("../etc"), false);
 });
@@ -157,4 +166,41 @@ test("validator: shell action + bad deploy target refused", () => {
     deploy: [{ name: "D", target: "dagon:relative", newer_only: true, confirm: true, dry_run_first: true }] }).ok, false);
   assert.equal(validateConfig({ ...base,
     deploy: [{ name: "D", target: "dagon:/usr/share/nginx/html/cd-lore", newer_only: true, confirm: true, dry_run_first: true, ssh_key: "C:\\srv\\.local\\dagon.key" }] }).ok, true);
+});
+
+import { parseSettings, shortcutFor, emptyState, loadingLabel,
+  toastAutoDismissMs, SHORTCUT_HELP, UI_TABS, APP_VERSION } from "../src/lib/polish.ts";
+test("M7 settings parse: defaults, valid, garbage refused to defaults", () => {
+  assert.deepEqual(parseSettings(null), { theme: "system", density: "comfortable" });
+  assert.deepEqual(parseSettings('{"theme":"dark","density":"compact"}'),
+    { theme: "dark", density: "compact" });
+  assert.deepEqual(parseSettings('{"theme":"neon","density":"huge"}'),
+    { theme: "system", density: "comfortable" });
+  assert.deepEqual(parseSettings("not json"), { theme: "system", density: "comfortable" });
+});
+test("M7 shortcuts: tabs/capture/done/skip/settings/refresh, typing guard", () => {
+  assert.deepEqual(shortcutFor({ key: "1", ctrlKey: true }), { type: "tab", tab: "checklist" });
+  assert.deepEqual(shortcutFor({ key: "7", metaKey: true }), { type: "tab", tab: "settings" });
+  assert.equal(shortcutFor({ key: "8", ctrlKey: true }), null);
+  assert.deepEqual(shortcutFor({ key: "k", ctrlKey: true, typing: true }), { type: "focus-capture" });
+  assert.deepEqual(shortcutFor({ key: "d", altKey: true }), { type: "done" });
+  assert.deepEqual(shortcutFor({ key: "S", altKey: true }), { type: "skip" });
+  assert.deepEqual(shortcutFor({ key: ",", ctrlKey: true }), { type: "settings" });
+  assert.deepEqual(shortcutFor({ key: "?", typing: false }), { type: "settings" });
+  assert.equal(shortcutFor({ key: "?", typing: true }), null);
+  assert.deepEqual(shortcutFor({ key: "r", ctrlKey: true, altKey: true }), { type: "refresh" });
+  assert.equal(shortcutFor({ key: "r", ctrlKey: true }), null); // plain Ctrl+R left alone
+  assert.equal(shortcutFor({ key: "d" }), null);
+  assert.equal(UI_TABS.length, 7);
+  assert.ok(SHORTCUT_HELP.length >= 5 && SHORTCUT_HELP.every((h) => h.keys && h.does));
+});
+test("M7 empty/loading/toast copy", () => {
+  for (const k of ["checklist", "files", "shared-incoming", "snippets", "agents",
+    "actions", "deploy", "jobs", "notifications", "bogus"])
+    assert.ok(emptyState(k).length > 10, k);
+  assert.notEqual(emptyState("shared-incoming"), emptyState("shared-outgoing"));
+  assert.equal(loadingLabel("Files"), "Loading Files…");
+  assert.equal(toastAutoDismissMs("error"), null); // errors stay until dismissed
+  assert.ok((toastAutoDismissMs("success") ?? 0) > 0);
+  assert.match(APP_VERSION, /^\d+\.\d+\.\d+$/);
 });

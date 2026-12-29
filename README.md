@@ -40,9 +40,29 @@ AIDE reads plain files in your project — no database copy of your content:
 my-project/
   TODO.md            # current state + checkboxes (Now/Next source)
   AGENTS.md          # assistant scope/rules (optional, previewed in-app)
-  milestones/
-    M0.md … M{n}.md  # per-milestone scope, checklist, acceptance
+  INSTRUCTIONS.md    # team conventions
+  incoming/          # new items for Matty
+    read/            # seen, pending decision
+  outgoing/          # briefs and feedback for recipients
+    read/            # acknowledged by recipient
+  context/           # reference material and project plans
+    milestones/      # M0.md through M{n}.md, scope and acceptance criteria
+  skills/            # reusable workflows, templates and checklists
+  drafts/            # work in progress
+  approved/          # versions Matty accepted
+  archive/           # completed or superseded work
 ```
+
+Use Settings → Set up project folders to create missing folders and starter
+files. The documented location for milestones is context/milestones/.
+The current app still uses skills/milestones/ and falls back to milestones/
+when that folder is absent. Setup can move legacy milestones to skills/milestones/.
+Existing [shared] settings override the project exchange location. Omit
+[shared] to use the project root. No exchange files are migrated automatically.
+
+In Shared, opening a file leaves it in place. Use Mark as read to acknowledge
+it, Approve to accept a version, or Archive to close it. Only Matty approves.
+Use a new filename for each revision. See INSTRUCTIONS.md for the workflow.
 
 Checklist items are ordinary markdown: `- [ ] todo`, `- [x] done`
 (`- []` also accepted). Done/Skip edit the file in place with a `.bak`
@@ -115,8 +135,7 @@ with "Access is denied" on `aide.exe`, an old AIDE is still running:
 M0 design ✓ · M1 shell+validator ✓ · M2 standard folder/Done/Skip/
 capture/snippets ✓ · M3 files/markdown/modal+split ✓ · M4 Colony Drift
 working version ✓ · M5 actions/deploy/notifications ✓ · M6 packaging/
-open-source prep ✓ (private; installers built). Detail: `milestones/`,
-state: `TODO.md`, assistant scope: `AGENTS.md`.
+open-source prep ✓ (private; installers built). Local project notes are excluded from the public checkout.
 
 ## License
 

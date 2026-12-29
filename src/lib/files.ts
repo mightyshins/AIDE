@@ -1,17 +1,27 @@
 // File-list helpers (shared folders + config tabs). Rust enforces paths;
 // these only shape display / move choices.
-export const SHARED_FOLDERS = ["incoming", "outgoing", "archive"] as const;
+export const SHARED_FOLDERS = ["incoming", "incoming/read", "outgoing", "outgoing/read", "approved", "archive"] as const;
 export type SharedFolder = (typeof SHARED_FOLDERS)[number];
 
 export function isSharedFolder(s: string): s is SharedFolder {
   return (SHARED_FOLDERS as readonly string[]).includes(s);
 }
 
-/** Move destinations for a shared file: every other shared folder. */
 export function sharedMoveTargets(from: string): SharedFolder[] {
-  return SHARED_FOLDERS.filter((f) => f !== from);
+  switch (from) {
+    case "incoming": return ["incoming/read", "approved", "archive"];
+    case "outgoing": return ["outgoing/read", "approved", "archive"];
+    case "incoming/read":
+    case "outgoing/read": return ["approved", "archive"];
+    default: return [];
+  }
 }
 
+export function moveLabel(dest: SharedFolder): string {
+  if (dest === "approved") return "Approve";
+  if (dest === "archive") return "Archive";
+  return "Mark as read";
+}
 const TEXT_EXT = new Set([
   "md", "txt", "log", "json", "jsonl", "toml", "yaml", "yml", "csv",
   "rs", "ts", "js", "py", "cs", "html", "css", "xml", "ini", "cfg",

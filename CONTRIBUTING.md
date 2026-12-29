@@ -6,7 +6,7 @@ open-source prep so the rules are written down before strangers arrive.
 ## Ground rules
 
 - **Scope discipline.** One NEXT at a time. Every milestone file
-  (`milestones/M{n}.md`) has Scope / Acceptance / Out of scope — work
+  (`context/milestones/M{n}.md`) has Scope / Acceptance / Out of scope — work
   outside scope needs a milestone change first, not a drive-by PR.
 - **Local-first.** No accounts, no telemetry, no network calls except
   config-defined deploy (ssh/scp) and actions the user wrote.

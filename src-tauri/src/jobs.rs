@@ -169,7 +169,7 @@ pub fn poll_notifications(cfg: &Config) -> Vec<Notification> {
     for t in cfg.tabs.iter().filter(|t| t.watch) {
         if let Ok(dir) = crate::tab_dir(cfg, t) { scan(&t.name, dir, &mut snap, &mut labels); }
     }
-    if cfg.shared.is_some() {
+    {
         if let Ok(dir) = crate::shared_dir(cfg, "incoming") {
             scan("Shared incoming", dir, &mut snap, &mut labels);
         }

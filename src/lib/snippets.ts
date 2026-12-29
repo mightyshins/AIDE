@@ -12,3 +12,14 @@ export function searchSnippets(list: Snippet[], query: string): Snippet[] {
 export function parseTags(raw: string): string[] {
   return [...new Set(raw.split(/[,\s]+/).map((t) => t.trim().toLowerCase()).filter(Boolean))];
 }
+
+export function removeSnippet(list: Snippet[], id: string): Snippet[] {
+  return list.filter((s) => s.id !== id);
+}
+
+export function updateSnippet(list: Snippet[], id: string,
+  patch: { title: string; body: string; tags: string[] }): Snippet[] | null {
+  if (!list.some((s) => s.id === id)) return null;
+  return list.map((s) => s.id === id
+    ? { ...s, title: patch.title.trim(), body: patch.body, tags: patch.tags } : s);
+}

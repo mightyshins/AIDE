@@ -181,9 +181,15 @@ fn parse_items(md: &str) -> Vec<(usize, bool, String)> {
     out
 }
 
+fn milestone_dir(root: &Path) -> &'static str {
+    if root.join("skills/milestones").is_dir() || !root.join("milestones").is_dir() {
+        "skills/milestones"
+    } else { "milestones" }
+}
+
 fn milestone_files(root: &Path) -> Vec<u32> {
     let mut ns = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(root.join("milestones")) {
+    if let Ok(rd) = std::fs::read_dir(root.join(milestone_dir(root))) {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_lowercase();
             if let Some(num) = name.strip_prefix('m').and_then(|s| s.strip_suffix(".md")) {
@@ -197,7 +203,7 @@ fn milestone_files(root: &Path) -> Vec<u32> {
 }
 
 fn milestone_label(root: &Path, n: u32) -> String {
-    let p = root.join("milestones").join(format!("M{n}.md"));
+    let p = root.join(milestone_dir(&root)).join(format!("M{n}.md"));
     if let Ok(md) = std::fs::read_to_string(&p) {
         if let Some(h) = md.lines().find(|l| l.trim_start().starts_with("# ")) {
             let t = h.trim_start().trim_start_matches('#').trim();
@@ -208,19 +214,19 @@ fn milestone_label(root: &Path, n: u32) -> String {
 }
 
 /// Resolve the checklist file to view. Standard folder first:
-/// milestones/M{n}.md when browsing/current exists, else TODO.md,
+/// skills/milestones/M{n}.md when browsing/current exists, else TODO.md,
 /// else configured checklist path.
 fn checklist_path(cfg: &Config, viewing: Option<u32>) -> (PathBuf, String, bool) {
     let root = PathBuf::from(&cfg.project.root);
     let current = cfg.checklist.as_ref().and_then(|c| c.milestones.as_ref().map(|m| m.current));
     if let Some(n) = viewing {
-        let p = root.join("milestones").join(format!("M{n}.md"));
+        let p = root.join(milestone_dir(&root)).join(format!("M{n}.md"));
         let readonly = Some(n) != current;
-        return (p, format!("milestones/M{n}.md"), readonly);
+        return (p, format!("{}/M{n}.md", milestone_dir(&root)), readonly);
     }
     if let Some(n) = current {
-        let p = root.join("milestones").join(format!("M{n}.md"));
-        if p.exists() { return (p, format!("milestones/M{n}.md"), false); }
+        let p = root.join(milestone_dir(&root)).join(format!("M{n}.md"));
+        if p.exists() { return (p, format!("{}/M{n}.md", milestone_dir(&root)), false); }
     }
     let todo = root.join("TODO.md");
     if todo.exists() { return (todo, "TODO.md".into(), false); }
@@ -260,7 +266,7 @@ fn project_state(cfg: &Config, viewing: Option<u32>) -> ProjectState {
         current_milestone: current,
         viewing_milestone: viewing, readonly_browse: readonly,
         source_label: label, total: items.len(), items, next, done, note,
-        tabs, shared_root: cfg.shared.as_ref().map(|s| s.root.clone()),
+        tabs, shared_root: Some(exchange_root(cfg)),
         actions: cfg.actions.iter().map(|a| ActionInfo { name: a.name.clone(),
             confirm: a.confirm.unwrap_or(false), readonly: a.readonly,
             detached: a.detached }).collect(),
@@ -273,10 +279,83 @@ fn project_state(cfg: &Config, viewing: Option<u32>) -> ProjectState {
 
 // --- Files (config tabs) + Shared (incoming/outgoing/archive) ---
 
-const SHARED_FOLDERS: [&str; 3] = ["incoming", "outgoing", "archive"];
+const SHARED_FOLDERS: [&str; 6] = ["incoming", "incoming/read", "outgoing", "outgoing/read", "approved", "archive"];
+
+fn exchange_root(cfg: &Config) -> String {
+    cfg.shared.as_ref().map(|s| s.root.clone()).unwrap_or_else(|| cfg.project.root.clone())
+}
+
+// Resolve each directory separately so even a missing leaf cannot hide a linked parent.
+fn checked_folder(cfg: &Config, root: &Path, relative: &str, create: bool) -> Result<PathBuf, String> {
+    ensure_inside(cfg, root)?;
+    let mut dir = root.to_path_buf();
+    for part in relative.split('/') {
+        plain_filename(part)?;
+        dir.push(part);
+        ensure_inside(cfg, &dir)?;
+        match std::fs::symlink_metadata(&dir) {
+            Ok(meta) if !meta.is_dir() || meta.file_type().is_symlink() =>
+                return Err(format!("Expected a regular folder: {}", dir.display())),
+            Ok(_) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if create { std::fs::create_dir(&dir).map_err(|e| e.to_string())?; }
+                else { continue; }
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+        let actual = dir.canonicalize().map_err(|e| e.to_string())?;
+        if !actual.starts_with(root.canonicalize().map_err(|e| e.to_string())?) {
+            return Err("Folder leaves its project root.".into());
+        }
+    }
+    Ok(dir)
+}
+
+#[tauri::command]
+fn setup_project_layout(slug: String) -> Result<(), String> {
+    let cfg = find_config(&slug)?;
+    let root = Path::new(&cfg.project.root);
+    if !root.is_dir() { return Err("Project root is missing.".into()); }
+    for folder in ["incoming", "incoming/read", "outgoing", "outgoing/read", "context",
+                   "skills/milestones", "drafts", "approved", "archive"] {
+        if folder == "skills/milestones" && root.join("milestones").is_dir()
+            && !root.join(folder).exists() {
+            checked_folder(&cfg, root, "skills", true)?;
+            let old = checked_folder(&cfg, root, "milestones", false)?;
+            let new = checked_folder(&cfg, root, folder, false)?;
+            std::fs::rename(old, new).map_err(|e| e.to_string())?;
+        } else {
+            checked_folder(&cfg, root, folder, true)?;
+        }
+    }
+    if cfg.shared.is_some() {
+        for folder in SHARED_FOLDERS {
+            checked_folder(&cfg, Path::new(&exchange_root(&cfg)), folder, true)?;
+        }
+    }
+    for (name, body) in [
+        ("README.md", "# Start here\n\nDescribe the project and link to TODO.md.\n"),
+        ("INSTRUCTIONS.md", "# Instructions\n\nRecord project conventions and review steps here.\n"),
+        ("AGENTS.md", "# Assistant rules\n\nAsk Matty before making changes. Only Matty approves deliverables.\n"),
+        ("TODO.md", "# TODO\n\n## Now\n\n## Capture\n")
+    ] {
+        let path = root.join(name);
+        ensure_inside(&cfg, &path)?;
+        if !path.exists() {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| e.to_string())?;
+            file.write_all(body.as_bytes()).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
 
 pub(crate) fn tab_dir(cfg: &Config, tab: &config::Tab) -> Result<PathBuf, String> {
     let p = Path::new(&tab.path);
+    if p == Path::new("milestones") || p == Path::new("skills/milestones") {
+        let root = Path::new(&cfg.project.root);
+        return checked_folder(cfg, root, milestone_dir(root), false);
+    }
     let resolved = if p.is_absolute() { p.to_path_buf() }
         else { PathBuf::from(&cfg.project.root).join(p) };
     ensure_inside(cfg, &resolved)?;
@@ -378,10 +457,7 @@ pub(crate) fn shared_dir(cfg: &Config, folder: &str) -> Result<PathBuf, String> 
     if !SHARED_FOLDERS.contains(&folder) {
         return Err(format!("Unknown shared folder: {folder}"));
     }
-    let root = cfg.shared.as_ref().map(|s| s.root.clone())
-        .ok_or("No [shared] root in config.")?;
-    let dir = PathBuf::from(root).join(folder);
-    ensure_inside(cfg, &dir)?;
+    let dir = checked_folder(cfg, Path::new(&exchange_root(cfg)), folder, false)?;
     Ok(dir)
 }
 
@@ -408,7 +484,11 @@ fn preview_tab_file(slug: String, tab: String, name: String, subdir: Option<Stri
 #[tauri::command]
 fn list_shared(slug: String, folder: String) -> Result<Vec<FileEntry>, String> {
     let cfg = find_config(&slug)?;
-    list_dir(&shared_dir(&cfg, &folder)?)
+    let dir = shared_dir(&cfg, &folder)?;
+    if !dir.exists() { return Ok(Vec::new()); }
+    let mut entries = list_dir(&dir)?;
+    entries.retain(|e| !e.is_dir);
+    Ok(entries)
 }
 
 #[tauri::command]
@@ -426,15 +506,20 @@ fn move_shared(slug: String, folder: String, name: String, dest: String)
     if folder == dest { return Err("Already in that folder.".into()); }
     let cfg = find_config(&slug)?;
     let src = shared_dir(&cfg, &folder)?.join(&name);
-    let dst_dir = shared_dir(&cfg, &dest)?;
+    shared_dir(&cfg, &dest)?;
+    let dst_dir = checked_folder(&cfg, Path::new(&exchange_root(&cfg)), &dest, true)?;
     let dst = dst_dir.join(&name);
     ensure_inside(&cfg, &src)?;
     ensure_inside(&cfg, &dst)?;
-    if !src.exists() { return Err(format!("{name} no longer in {folder}.")); }
+    if !std::fs::symlink_metadata(&src).map_err(|e| e.to_string())?.is_file() { return Err("Choose a regular file.".into()); }
     if dst.exists() { return Err(format!("{name} already exists in {dest} — not overwriting.")); }
     std::fs::create_dir_all(&dst_dir).map_err(|e| format!("Cannot create {dest}: {e}"))?;
     std::fs::rename(&src, &dst).map_err(|e| format!("Move failed: {e}"))?;
-    list_dir(&shared_dir(&cfg, &folder)?)
+    let dir = shared_dir(&cfg, &folder)?;
+    if !dir.exists() { return Ok(Vec::new()); }
+    let mut entries = list_dir(&dir)?;
+    entries.retain(|e| !e.is_dir);
+    Ok(entries)
 }
 
 
@@ -612,6 +697,26 @@ fn edit_checklist(slug: &str, milestone: Option<u32>, skip: bool) -> Result<Proj
 }
 
 #[tauri::command]
+fn checklist_toggle(slug: String, milestone: Option<u32>, index: usize, expected: String, done: bool) -> Result<ProjectState, String> {
+    let cfg = find_config(&slug)?;
+    let (path, _, readonly) = checklist_path(&cfg, milestone);
+    if readonly { return Err("Browsing another milestone is read-only.".into()); }
+    ensure_inside(&cfg, &path)?;
+    let mut md = std::fs::read_to_string(&path).map_err(|e| format!("Checklist unreadable: {e}"))?;
+    let changed = "Checklist changed. Refresh and try again.";
+    let (line, checked, text) = parse_items(&md).into_iter().nth(index).ok_or(changed)?;
+    if text != expected || checked != done { return Err(changed.into()); }
+    let mut lines = md.split_inclusive('\n');
+    let offset: usize = lines.by_ref().take(line).map(str::len).sum();
+    let row = lines.next().ok_or(changed)?;
+    let start = offset + row.len() - row.trim_start().len() + 3;
+    let end = offset + row.find(']').ok_or(changed)?;
+    md.replace_range(start..end, if checked { " " } else { "x" });
+    write_with_backup(&path, &md)?;
+    Ok(project_state(&cfg, milestone))
+}
+
+#[tauri::command]
 fn checklist_done(slug: String, milestone: Option<u32>) -> Result<ProjectState, String> {
     edit_checklist(&slug, milestone, false)
 }
@@ -657,10 +762,28 @@ fn quick_capture(slug: String, text: String) -> Result<ProjectState, String> {
 // --- Snippets: global store in data dir, seed-once when file absent. ---
 
 fn snippets_path() -> PathBuf { data_dir().join("snippets.json") }
+fn snippets_seeded_path() -> PathBuf { data_dir().join(".snippets-seeded") }
+/// Seed suggestions once ever: a deleted seed must never come back,
+/// even if snippets.json is later removed.
+fn should_seed_snippets(file_exists: bool, seeded_marker: bool) -> bool {
+    !file_exists && !seeded_marker
+}
+fn remove_snippet(list: &mut Vec<Snippet>, id: &str) -> bool {
+    let before = list.len();
+    list.retain(|s| s.id != id);
+    list.len() != before
+}
+fn update_snippet(list: &mut [Snippet], id: &str, title: &str, body: &str,
+                  tags: Vec<String>) -> bool {
+    match list.iter_mut().find(|s| s.id == id) {
+        Some(s) => { s.title = title.trim().into(); s.body = body.into(); s.tags = tags; true }
+        None => false,
+    }
+}
 
 fn load_snippets() -> Vec<Snippet> {
     let p = snippets_path();
-    if !p.exists() {
+    if should_seed_snippets(p.exists(), snippets_seeded_path().exists()) {
         let seeds = vec![
             Snippet { id: "seed-cargo-path".into(), title: "Cargo PATH (PowerShell)".into(),
                 body: "$env:Path += \";$env:USERPROFILE\\.cargo\\bin\"".into(),
@@ -672,6 +795,7 @@ fn load_snippets() -> Vec<Snippet> {
         let _ = save_snippets(&seeds);
         return seeds;
     }
+    if !p.exists() { return Vec::new(); }
     std::fs::read_to_string(&p).ok()
         .and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
@@ -682,7 +806,9 @@ fn save_snippets(list: &[Snippet]) -> Result<(), String> {
     let text = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
     let tmp = dir.join("snippets.json.tmp");
     std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, snippets_path()).map_err(|e| e.to_string())
+    std::fs::rename(&tmp, snippets_path()).map_err(|e| e.to_string())?;
+    let _ = std::fs::write(snippets_seeded_path(), "seeded\n");
+    Ok(())
 }
 
 #[tauri::command]
@@ -702,9 +828,28 @@ fn snippets_save(title: String, body: String, tags: Vec<String>, project: String
 }
 
 #[tauri::command]
+fn snippets_update(id: String, title: String, body: String, tags: Vec<String>, project: Option<String>)
+    -> Result<Vec<Snippet>, String> {
+    if title.trim().is_empty() || body.trim().is_empty() {
+        return Err("Snippet needs a title and body.".into());
+    }
+    let mut list = load_snippets();
+    if !update_snippet(&mut list, &id, &title, &body, tags) {
+        return Err("Snippet no longer exists.".into());
+    }
+    if let Some(scope) = project {
+        if let Some(item) = list.iter_mut().find(|s| s.id == id) {
+            item.project = scope;
+        }
+    }
+    save_snippets(&list)?;
+    Ok(list)
+}
+
+#[tauri::command]
 fn snippets_delete(id: String) -> Result<Vec<Snippet>, String> {
     let mut list = load_snippets();
-    list.retain(|s| s.id != id);
+    remove_snippet(&mut list, &id);
     save_snippets(&list)?;
     Ok(list)
 }
@@ -752,11 +897,81 @@ fn notifications_poll(slug: String) -> Result<Vec<jobs::Notification>, String> {
 #[tauri::command]
 fn notifications_mark_read() -> Vec<jobs::Notification> { jobs::mark_all_read() }
 
+#[tauri::command]
+fn add_project_folder(slug: String, name: String, folder: String, create: bool) -> Result<(), String> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().map_err(|_| "Restart AIDE to edit folders.")?;
+    let dir = config_dir().canonicalize().map_err(|e| e.to_string())?;
+    let mut matches = Vec::new();
+    for entry in std::fs::read_dir(&dir).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) != Some("toml")
+            || entry.file_name() == "example.toml" || !entry.file_type().map_err(|e| e.to_string())?.is_file() {
+            continue;
+        }
+        let raw = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        if let Ok((cfg, _)) = parse_and_validate(&raw) {
+            if cfg.project.slug == slug { matches.push((path, raw, cfg)); }
+        }
+    }
+    if matches.len() != 1 { return Err("Select a project with a unique configuration.".into()); }
+    let (path, raw, cfg) = matches.remove(0);
+    let name = name.trim();
+    let folder = folder.trim();
+    if name.is_empty() || folder.is_empty() || name.chars().any(char::is_control) {
+        return Err("Enter a tab name and folder.".into());
+    }
+    if cfg.tabs.iter().any(|t| t.name.eq_ignore_ascii_case(name)) {
+        return Err("That tab name is already in use.".into());
+    }
+    let root = PathBuf::from(&cfg.project.root);
+    let target = root.join(folder);
+    if create {
+        plain_filename(folder)?;
+        if !root.is_dir() || target.parent() != Some(root.as_path()) {
+            return Err("Enter one new folder name under the project root.".into());
+        }
+        ensure_inside(&cfg, &root)?;
+    } else if !target.is_dir() {
+        return Err("Existing folder not found.".into());
+    }
+    ensure_inside(&cfg, &target)?;
+    let resolved = if create {
+        root.canonicalize().map_err(|e| e.to_string())?.join(folder)
+    } else {
+        target.canonicalize().map_err(|e| e.to_string())?
+    };
+    if !whitelist_roots(&cfg).iter().filter_map(|r| r.canonicalize().ok()).any(|r| resolved.starts_with(r)) {
+        return Err("Choose a folder inside an allowed project root.".into());
+    }
+    for tab in &cfg.tabs {
+        if root.join(&tab.path).canonicalize().ok().as_ref() == Some(&resolved) {
+            return Err(format!("Already linked as {}.", tab.name));
+        }
+    }
+    let updated = format!("{raw}\n\n[[tabs]]\nname = {}\npath = {}\nkind = \"files\"\n",
+        toml::Value::String(name.into()), toml::Value::String(folder.into()));
+    let (_, validation) = parse_and_validate(&updated)?;
+    if !validation.ok { return Err(validation.errors.join("\n")); }
+    if std::fs::read_to_string(&path).map_err(|e| e.to_string())? != raw {
+        return Err("Project configuration changed. Try again.".into());
+    }
+    if create { std::fs::create_dir(&target).map_err(|e| format!("Cannot create folder: {e}"))?; }
+    if let Err(error) = write_with_backup(&path, &updated) {
+        if create && std::fs::remove_dir(&target).is_err() {
+            return Err(format!("{error}. The new folder remains on disk."));
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
 pub fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
-            list_projects, get_project_state, checklist_done, checklist_skip,
-            quick_capture, snippets_list, snippets_save, snippets_delete,
+            list_projects, setup_project_layout, get_project_state, checklist_done, checklist_skip, checklist_toggle, add_project_folder,
+            quick_capture, snippets_list, snippets_save, snippets_update, snippets_delete,
             list_tab_files, preview_tab_file, list_shared, preview_shared_file,
             move_shared, move_tab_file, rename_file, save_file,
             file_contents, file_path, archive_file, restore_file,
@@ -825,6 +1040,25 @@ mod tests {
         // No APPDATA either: dev path (degraded, no crash).
         assert_eq!(pick_config_dir(dev.clone(), false, None, false), dev);
         assert!(EXAMPLE_CONFIG.contains("schema_version"));
+    }
+    #[test]
+    fn snippet_remove_update_and_seed_once() {
+        let mut list = vec![
+            Snippet { id: "seed-a".into(), title: "A".into(), body: "a".into(),
+                tags: vec![], project: "aide".into() },
+            Snippet { id: "s1".into(), title: "B".into(), body: "b".into(),
+                tags: vec![], project: "frank".into() },
+        ];
+        assert!(remove_snippet(&mut list, "seed-a"));
+        assert_eq!(list.len(), 1);
+        assert!(!remove_snippet(&mut list, "seed-a"));
+        assert!(update_snippet(&mut list, "s1", " B2 ", "b2", vec!["x".into()]));
+        assert_eq!(list[0].title, "B2");
+        assert_eq!(list[0].project, "frank"); // edit preserves id/project/order
+        assert!(!update_snippet(&mut list, "gone", "t", "b", vec![]));
+        assert!(should_seed_snippets(false, false));
+        assert!(!should_seed_snippets(false, true)); // deleted seeds stay deleted
+        assert!(!should_seed_snippets(true, false));
     }
     #[test]
     fn milestone_name_parse() {
