@@ -16,3 +16,15 @@ configs/*.toml
 *.msi
 
 /milestones/
+
+# Local project notes, workflows and handoffs
+*.bak
+/AGENTS.md
+/TODO.md
+/context/
+/skills/
+/incoming/
+/outgoing/
+/drafts/
+/approved/
+/archive/
