@@ -1,0 +1,114 @@
+import { test } from "node:test";
+import assert from "node:assert";
+import { parseChecklist, nextItem, progress } from "../src/lib/checklist.ts";
+import { validateConfig, isInsideWhitelist } from "../src/lib/validate.ts";
+
+test("checklist parse/next/progress incl FRANK - [] style", () => {
+  const items = parseChecklist("- [x] a\n- [] b\n- [ ] c\ntext\n");
+  assert.equal(items.length, 3);
+  assert.equal(nextItem(items)?.text, "b");
+  assert.deepEqual(progress(items), { done: 1, total: 3 });
+});
+test("validator: good colony shape", () => {
+  const r = validateConfig({ schema_version: 1, project: { name: "Colony Drift", slug: "colony-drift", root: "C:\\srv\\workspace\\Colony Drift" },
+    tabs: [{ name: "LoreCodex", path: "LoreCodex", kind: "markdown" }],
+    actions: [{ name: "Git status", command: ["git", "status"] }] });
+  assert.equal(r.ok, true, r.errors.join(";"));
+});
+test("validator: escape, dup, deploy flags, shell string", () => {
+  const r = validateConfig({ schema_version: 1, project: { name: "X", slug: "x", root: "C:\\x" },
+    tabs: [{ name: "A", path: "..\\secret", kind: "files" }, { name: "A", path: "a", kind: "bogus" }],
+    actions: [{ name: "Bad", command: "git status" }],
+    deploy: [{ name: "D", newer_only: false, confirm: true, dry_run_first: true }] });
+  assert.equal(r.ok, false);
+  assert.ok(r.errors.length >= 5, r.errors.join(";"));
+});
+test("whitelist dotdot + prefix trick", () => {
+  assert.equal(isInsideWhitelist("C:\\srv\\project\\a", ["C:\\srv\\project"]), true);
+  assert.equal(isInsideWhitelist("C:\\srv\\project\\..\\secret", ["C:\\srv\\project"]), false);
+  assert.equal(isInsideWhitelist("C:\\srv\\project-evil\\x", ["C:\\srv\\project"]), false);
+});
+import { applyDone, applySkip, applyCapture, milestoneNumber } from "../src/lib/checklist.ts";
+import { searchSnippets, parseTags } from "../src/lib/snippets.ts";
+
+test("applyDone marks first open incl - [] style, null when clear", () => {
+  assert.equal(applyDone("- [x] a\n- [] b\n- [ ] c\n"), "- [x] a\n- [x] b\n- [ ] c\n");
+  assert.equal(applyDone("- [x] a\n"), null);
+});
+test("applySkip reorders below next open, null when only one", () => {
+  assert.equal(applySkip("- [ ] a\n- [x] x\n- [ ] b\n- [ ] c\n"), "- [x] x\n- [ ] b\n- [ ] a\n- [ ] c\n");
+  assert.equal(applySkip("- [ ] a\n- [x] x\n"), null);
+});
+test("applyCapture creates/appends section, flattens whitespace", () => {
+  assert.equal(applyCapture("# T\n- [ ] a\n", "new  thing"), "# T\n- [ ] a\n\n## Capture\n- [ ] new thing\n");
+  assert.equal(applyCapture("## Capture\n- [ ] a\n\n## Later\n- [ ] z\n", "b"),
+    "## Capture\n- [ ] a\n- [ ] b\n\n## Later\n- [ ] z\n");
+  assert.equal(applyCapture("", "b"), "## Capture\n- [ ] b\n");
+});
+test("milestoneNumber standard folder", () => {
+  assert.equal(milestoneNumber("M6.md"), 6);
+  assert.equal(milestoneNumber("m19.md"), 19);
+  assert.equal(milestoneNumber("README.md"), null);
+});
+test("snippets search + tags", () => {
+  const list = [{ id: "1", title: "Cargo PATH", body: "rustup", tags: ["rust"], project: "aide" },
+    { id: "2", title: "Audit", body: "audit.py", tags: ["frank"], project: "frank" }];
+  assert.equal(searchSnippets(list, "RUST").length, 1);
+  assert.equal(searchSnippets(list, "").length, 2);
+  assert.deepEqual(parseTags("Rust, tauri rust"), ["rust", "tauri"]);
+});
+import { sharedMoveTargets, isSharedFolder, isTextName, formatSize, isPlainFilename } from "../src/lib/files.ts";
+
+test("shared folders: move targets exclude current, guard rejects others", () => {
+  assert.deepEqual(sharedMoveTargets("incoming"), ["outgoing", "archive"]);
+  assert.deepEqual(sharedMoveTargets("archive"), ["incoming", "outgoing"]);
+  assert.equal(isSharedFolder("scratch"), false);
+  assert.equal(isSharedFolder("../etc"), false);
+});
+test("file helpers: size, text ext, plain filename", () => {
+  assert.equal(formatSize(512), "512 B");
+  assert.equal(formatSize(1536), "1.5 KB");
+  assert.equal(formatSize(802501), "784 KB");
+  assert.equal(isTextName("notes.MD"), true);
+  assert.equal(isTextName("logo.png"), false);
+  assert.equal(isPlainFilename("a b.md"), true);
+  assert.equal(isPlainFilename("../secret"), false);
+  assert.equal(isPlainFilename("a/b"), false);
+});
+test("validator: shared root must be whitelisted", () => {
+  const base = { schema_version: 1, project: { name: "X", slug: "x", root: "C:\\srv\\workspace\\X" } };
+  assert.equal(validateConfig({ ...base, shared: { root: "C:\\srv\\shared" } }).ok, false);
+  assert.equal(validateConfig({ ...base, extra_roots: ["C:\\srv\\shared"],
+    shared: { root: "C:\\srv\\shared" } }).ok, true);
+});
+import { renderMarkdown, isMarkdownName } from "../src/lib/markdown.ts";
+import { stripTxtMarker, tabMoveTargets } from "../src/lib/files.ts";
+
+test("markdown render: headings/tasks/code, escapes raw HTML + bad links", () => {
+  const html = renderMarkdown("# Hi **there**\n- [x] done\n- [ ] open\n```\n<script>x</script>\n```\n[ok](https://example.com) [no](javascript:alert(1))\n");
+  assert.match(html, /<h1>Hi <strong>there<\/strong><\/h1>/);
+  assert.match(html, /✓ done/); assert.match(html, /○ open/);
+  assert.match(html, /&lt;script&gt;/); assert.doesNotMatch(html, /<script>/);
+  assert.match(html, /href="https:\/\/example\.com"/);
+  assert.doesNotMatch(html, /href="javascript:/);
+  assert.equal(isMarkdownName("Lore.MD"), true);
+  assert.equal(isMarkdownName("a.png"), false);
+});
+test("stripTxtMarker + tabMoveTargets", () => {
+  assert.equal(stripTxtMarker("run.cmd.txt"), "run.cmd");
+  assert.equal(stripTxtMarker("notes.md"), null);
+  const tabs = [{ name: "A", readonly: false }, { name: "B", readonly: true }, { name: "C", readonly: false }];
+  assert.deepEqual(tabMoveTargets(tabs, "A").map((t) => t.name), ["C"]);
+});
+import { isImageName, isSafeSubdir, joinSubdir, parentSubdir } from "../src/lib/files.ts";
+test("image names + safe subdir navigation", () => {
+  assert.equal(isImageName("contact-sheet.PNG"), true);
+  assert.equal(isImageName("notes.md"), false);
+  assert.equal(isSafeSubdir(""), true);
+  assert.equal(isSafeSubdir("Moonveil/sub"), true);
+  assert.equal(isSafeSubdir("../etc"), false);
+  assert.equal(isSafeSubdir("a\\b"), false);
+  assert.equal(joinSubdir("Moonveil", "x.png"), "Moonveil/x.png");
+  assert.equal(parentSubdir("a/b"), "a");
+  assert.equal(parentSubdir("a"), "");
+});

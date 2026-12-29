@@ -1,0 +1,56 @@
+schema_version = 1
+
+[project]
+name = "FRANK"
+slug = "frank"
+root = "C:\\srv\\tools\\ai-scrape"
+extra_roots = ["C:\\srv\\staging\\ai", "D:\\AI", "C:\\srv\\shared"]
+
+[shared]
+root = "C:\\srv\\shared"
+
+[[tabs]]
+name = "Incoming"
+path = "incoming"
+kind = "files"
+watch = true
+
+[[tabs]]
+name = "Provisioning"
+path = "provisioning"
+kind = "files"
+
+[[tabs]]
+name = "Outgoing"
+path = "outgoing"
+kind = "files"
+
+[[tabs]]
+name = "Reviews"
+path = "D:\\AI\\codex-reviews"
+kind = "markdown"
+watch = true
+
+[[tabs]]
+name = "Shared scratch"
+path = "C:\\srv\\shared\\scratch"
+kind = "log"
+
+[checklist]
+path = "TODO.md"
+capture_section = "Runs left"
+
+[[now_sources]]
+kind = "manifest"
+match = "C:\\srv\\staging\\ai\\**\\manifest.json"
+label = "Crawling"
+# manifest last_run.status running/in-progress => NOW entry with entries + updated age;
+# stale >30 min => "may have stalled" (proven FRANK hub behaviour)
+
+[[housekeeping]]
+name = "Move read reviews D → C"
+kind = "move_glob"
+source_glob = "D:\\AI\\codex-reviews\\read\\*.md"
+dest = "C:\\srv\\tools\\ai-scrape\\codex-reviews\\read"
+confirm = true
+undo = true

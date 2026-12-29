@@ -1,0 +1,1 @@
+{"$schema":"../gen/schemas/desktop-schema.json","description":"AIDE M1 core commands only","identifier":"default","permissions":["core:default"],"windows":["main"]}

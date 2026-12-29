@@ -1,0 +1,93 @@
+schema_version = 1
+extra_roots = ["C:\\srv\\shared"]
+
+[project]
+name = "Colony Drift"
+slug = "colony-drift"
+root = "C:\\srv\\workspace\\Colony Drift"
+accent = "#3b82f6"
+
+[shared]
+root = "C:\\srv\\shared"
+
+[[tabs]]
+name = "Checklist"
+path = "milestones"
+kind = "checklist"
+
+[[tabs]]
+name = "ArtPool incoming"
+path = "ArtPool\\incoming"
+kind = "files"
+watch = true
+
+[[tabs]]
+name = "ArtPool outgoing"
+path = "ArtPool\\outgoing"
+kind = "images"
+watch = true
+
+[[tabs]]
+name = "ArtPool furniture"
+path = "ArtPool\\furniture"
+kind = "images"
+
+[[tabs]]
+name = "ArtPool QA"
+path = "ArtPool\\qa"
+kind = "images"
+
+[[tabs]]
+name = "ArtPool authority"
+path = "ArtPool\\authority"
+kind = "images"
+readonly = true
+
+[[tabs]]
+name = "LoreCodex"
+path = "LoreCodex"
+kind = "markdown"
+
+[checklist]
+path = "TODO.md"
+capture_section = "Capture"
+
+[checklist.milestones]
+pattern = "milestones\\M{n}.md"
+range = [1, 19]
+current = 6
+
+[[now_sources]]
+kind = "process"
+match = "Unity.exe"
+label = "Unity"
+
+[[now_sources]]
+kind = "manual_pin"
+label = "Pinned"
+
+[[actions]]
+name = "Open Unity"
+command = ["C:\\Program Files\\Unity\\Hub\\Editor\\6000.7.0f1\\Editor\\Unity.exe", "-projectPath", "ColonyDrift"]
+readonly = false
+confirm = false
+
+[[actions]]
+name = "Git status"
+command = ["git", "status", "--short"]
+readonly = true
+
+[[actions]]
+name = "Run tests"
+command = ["dotnet", "test", "ColonyDrift.Tests"]
+confirm = true
+timeout_minutes = 30
+
+[[deploy]]
+name = "LoreCodex → dagon"
+source = "LoreCodex"
+target = "dagon:/usr/share/nginx/html/cd-lore"
+newer_only = true
+confirm = true
+dry_run_first = true
+exclude = ["*.bak-*"]
