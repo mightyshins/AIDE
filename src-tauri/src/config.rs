@@ -14,12 +14,24 @@ pub struct Tab { pub name: String, pub path: String, pub kind: String,
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct Action { pub name: String, pub command: Vec<String>,
     #[serde(default)] pub cwd: Option<String>, #[serde(default)] pub confirm: Option<bool>,
-    #[serde(default)] pub readonly: bool }
+    #[serde(default)] pub readonly: bool,
+    #[serde(default)] pub timeout_minutes: Option<u64>,
+    /// Long-lived GUI apps: spawn, log, don't wait (e.g. Unity).
+    #[serde(default)] pub detached: bool }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct Deploy { pub name: String, pub source: String, pub target: String,
     pub newer_only: bool, pub confirm: bool, pub dry_run_first: bool,
-    #[serde(default)] pub exclude: Vec<String> }
+    #[serde(default)] pub exclude: Vec<String>,
+    /// Path to an existing ssh private key. AIDE passes it to ssh/scp
+    /// with -i; it never reads, stores, or prompts for credentials.
+    #[serde(default)] pub ssh_key: Option<String> }
+
+/// move_glob housekeeping: move matching files, confirm, undoable.
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct Housekeeping { pub name: String, pub kind: String,
+    pub source_glob: String, pub dest: String,
+    #[serde(default)] pub confirm: bool, #[serde(default)] pub undo: bool }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct Milestones { pub pattern: String, pub range: [u32; 2], pub current: u32 }
@@ -43,6 +55,7 @@ pub struct Config {
     #[serde(default)] pub checklist: Option<Checklist>,
     #[serde(default)] pub actions: Vec<Action>,
     #[serde(default)] pub deploy: Vec<Deploy>,
+    #[serde(default)] pub housekeeping: Vec<Housekeeping>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -72,6 +85,31 @@ pub fn whitelist_roots(cfg: &Config) -> Vec<PathBuf> {
     roots.extend(cfg.extra_roots.iter().map(PathBuf::from));
     roots.extend(cfg.project.extra_roots.iter().map(PathBuf::from));
     roots
+}
+
+/// Shell interpreters are never valid action argv[0] (argv-only rule).
+pub fn is_shell_program(argv0: &str) -> bool {
+    let base = argv0.rsplit(['/', '\\']).next().unwrap_or("")
+        .to_lowercase();
+    let base = base.strip_suffix(".exe").unwrap_or(&base);
+    ["cmd", "powershell", "pwsh", "sh", "bash", "zsh", "wscript", "cscript"]
+        .contains(&base)
+}
+
+/// Parse deploy target "alias:/abs/path" or "user@host:/abs/path".
+/// Host/alias and path charsets are restricted so the target can be
+/// handed to ssh/scp argv (and one quoted remote find/mkdir) safely.
+pub fn parse_deploy_target(target: &str) -> Result<(String, String), String> {
+    let (host, path) = target.split_once(':')
+        .ok_or_else(|| format!("deploy target must be host:/abs/path: {target}"))?;
+    if host.is_empty() || !host.chars().all(|c| c.is_ascii_alphanumeric()
+        || matches!(c, '.' | '-' | '_' | '@')) {
+        return Err(format!("deploy target host not allowed: {host}"));
+    }
+    if !path.starts_with('/') || path.contains(['\'', '"', ';', '&', '|', '$', '`', '\\', '\n']) {
+        return Err(format!("deploy target path must be absolute, plain chars: {path}"));
+    }
+    Ok((host.to_string(), path.trim_end_matches('/').to_string()))
 }
 
 pub fn validate(cfg: &Config) -> Validation {
@@ -110,11 +148,55 @@ pub fn validate(cfg: &Config) -> Validation {
     for a in &cfg.actions {
         if !act_names.insert(&a.name) { v.errors.push(format!("duplicate action name: {}", a.name)); }
         if a.command.is_empty() { v.errors.push(format!("action {}: command must be non-empty argv array", a.name)); }
+        if let Some(argv0) = a.command.first() {
+            if is_shell_program(argv0) {
+                v.errors.push(format!("action {}: shell interpreter not allowed (argv only): {}", a.name, argv0));
+            }
+        }
+        if let Some(cwd) = &a.cwd {
+            let p = Path::new(cwd);
+            let resolved = if p.is_absolute() { p.to_path_buf() } else { root.join(p) };
+            if !is_inside_whitelist(&resolved, &roots) {
+                v.errors.push(format!("action {}: cwd escapes whitelist: {}", a.name, cwd));
+            }
+        }
     }
     for d in &cfg.deploy {
         if !d.newer_only { v.errors.push(format!("deploy {}: newer_only must be true in v1", d.name)); }
         if !d.confirm { v.errors.push(format!("deploy {}: confirm must be true in v1", d.name)); }
         if !d.dry_run_first { v.errors.push(format!("deploy {}: dry_run_first must be true in v1", d.name)); }
+        if let Err(e) = parse_deploy_target(&d.target) {
+            v.errors.push(format!("deploy {}: {e}", d.name));
+        }
+        let src = Path::new(&d.source);
+        let resolved = if src.is_absolute() { src.to_path_buf() } else { root.join(src) };
+        if !is_inside_whitelist(&resolved, &roots) {
+            v.errors.push(format!("deploy {}: source escapes whitelist: {}", d.name, d.source));
+        }
+        if let Some(key) = &d.ssh_key {
+            if key.is_empty() || key.contains(['"', '\'', '\n']) {
+                v.errors.push(format!("deploy {}: ssh_key must be a plain path", d.name));
+            }
+        }
+    }
+    for h in &cfg.housekeeping {
+        if h.kind != "move_glob" {
+            v.errors.push(format!("housekeeping {}: bad kind {}", h.name, h.kind));
+        }
+        // source_glob = <dir>/<pattern>; dir + dest must be whitelisted.
+        let (dir, _pat) = match h.source_glob.rsplit_once(['/', '\\']) {
+            Some((d, p)) if !p.is_empty() => (d.to_string(), p.to_string()),
+            _ => { v.errors.push(format!("housekeeping {}: source_glob must be dir/pattern", h.name));
+                   (String::new(), String::new()) }
+        };
+        for (what, p) in [("source", dir.as_str()), ("dest", h.dest.as_str())] {
+            if p.is_empty() { continue; }
+            let path = Path::new(p);
+            let resolved = if path.is_absolute() { path.to_path_buf() } else { root.join(path) };
+            if !is_inside_whitelist(&resolved, &roots) {
+                v.errors.push(format!("housekeeping {}: {what} escapes whitelist: {p}", h.name));
+            }
+        }
     }
     v.ok = v.errors.is_empty();
     v
@@ -166,6 +248,22 @@ readonly = true
         let bad = format!("{GOOD}\n[shared]\nroot = \"C:\\\\srv\\\\shared\"\n");
         let (_, v) = parse_and_validate(&bad).unwrap();
         assert!(!v.ok);
+    }
+    #[test] fn shell_action_refused() {
+        let bad = GOOD.replace("[\"git\", \"status\", \"--short\"]", "[\"powershell\", \"-c\", \"git status\"]");
+        let (_, v) = parse_and_validate(&bad).unwrap();
+        assert!(!v.ok, "{:?}", v.errors);
+        assert!(is_shell_program("C:\\Windows\\System32\\cmd.exe"));
+        assert!(!is_shell_program("git"));
+    }
+    #[test] fn deploy_target_parse() {
+        assert_eq!(parse_deploy_target("dagon:/usr/share/nginx/html/cd-lore").unwrap(),
+            ("dagon".into(), "/usr/share/nginx/html/cd-lore".into()));
+        assert!(parse_deploy_target("root@dagon.example:/srv/x/").is_ok());
+        assert!(parse_deploy_target("dagon:relative/path").is_err());
+        assert!(parse_deploy_target("dagon:/x;rm -rf /").is_err());
+        assert!(parse_deploy_target("evil host:/x").is_err());
+        assert!(parse_deploy_target("no-colon").is_err());
     }
     #[test] fn whitelist_dotdot() {
         let roots = vec![PathBuf::from("/srv/project")];

@@ -20,11 +20,22 @@ export function validateConfig(cfg: any): ValidationResult {
     actNames.add(a.name);
     if (!Array.isArray(a.command) || a.command.length === 0 || a.command.some((c: any) => typeof c !== "string"))
       errors.push(`action ${a.name}: command must be non-empty argv array`);
+    else if (isShellProgram(a.command[0]))
+      errors.push(`action ${a.name}: shell interpreter not allowed (argv only): ${a.command[0]}`);
   }
   for (const d of cfg?.deploy ?? []) {
     if (d.newer_only !== true) errors.push(`deploy ${d.name}: newer_only must be true in v1`);
     if (d.confirm !== true) errors.push(`deploy ${d.name}: confirm must be true in v1`);
     if (d.dry_run_first !== true) errors.push(`deploy ${d.name}: dry_run_first must be true in v1`);
+    if (!/^[A-Za-z0-9._@-]+:\/[^'" ;&|$`\\]*$/.test(String(d.target ?? "")))
+      errors.push(`deploy ${d.name}: target must be host:/abs/path, plain chars`);
+    if (d.ssh_key != null && (!String(d.ssh_key) || /["'\n]/.test(String(d.ssh_key))))
+      errors.push(`deploy ${d.name}: ssh_key must be a plain path`);
+  }
+  for (const h of cfg?.housekeeping ?? []) {
+    if (h.kind !== "move_glob") errors.push(`housekeeping ${h.name}: bad kind ${h.kind}`);
+    if (!/[\\/][^\\/]+$/.test(String(h.source_glob ?? "")))
+      errors.push(`housekeeping ${h.name}: source_glob must be dir/pattern`);
   }
   if (cfg?.shared != null) {
     const roots = [cfg?.project?.root, ...(cfg?.extra_roots ?? []), ...(cfg?.project?.extra_roots ?? [])].filter(Boolean);
@@ -44,4 +55,10 @@ export function isInsideWhitelist(path: string, roots: string[]): boolean {
   }
   const joined = parts.join("/");
   return roots.some((r) => { const rn = norm(r); return joined === rn || joined.startsWith(rn + "/"); });
+}
+
+/** Shell interpreters are never valid action argv[0] (argv-only rule). */
+export function isShellProgram(argv0: string): boolean {
+  const base = String(argv0).split(/[\\/]/).pop()?.toLowerCase().replace(/\.exe$/, "") ?? "";
+  return ["cmd", "powershell", "pwsh", "sh", "bash", "zsh", "wscript", "cscript"].includes(base);
 }

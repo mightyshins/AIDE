@@ -31,7 +31,8 @@ Standard folder: `TODO.md` (state), `AGENTS.md` (assistant scope), `milestones/M
 - [x] M4: Colony config tabs verified against real tree (ArtPool incoming/outgoing/furniture/qa/authority + LoreCodex exist; outgoing is subfolders)
 - [x] M4: image preview (data-URL, 8 MB cap) + contact-sheet grid/thumbnails + subfolder browsing (Up, safe-subdir guard, move/rename/archive top-level only) + milestone picker labels from M{n}.md headings (logic tested 15/15, build pass, PC verify pending)
 - [ ] M4 PC verify + **working version declared** by Matty: test.cmd/run.cmd, Colony checklist NEXT = overnight, browse M1–M19, ArtPool outgoing → subfolder contact sheet, LoreCodex edit
-- [ ] M5: actions, LoreCodex deploy (newer-only, confirm, dry-run), notifications
+- [x] M5: logo header (public/logo.png) + Actions tab — argv-only action jobs with human log names (run-<name>-YYYY-MM-DD-HHMM.log), detached Unity, timeout kill, shell interpreters refused; LoreCodex deploy dry-run-first (ssh find listing, plan stored) then confirm + scp -p newer-only via config ssh_key (BatchMode, no credentials); housekeeping move_glob confirm/never-overwrite/undo; notifications bell (watched tabs + shared incoming + job finish, seed-on-first-run, mark read) + NOW strip shows running jobs (logic tested 20/20, build pass, Rust PC verify pending)
+- [ ] M5 PC verify: test.cmd/run.cmd, logo in header, Git status action + log, deploy Dry-run (dagon alias/key) then Deploy, bell after touching ArtPool incoming
 - [ ] M6: packaging, portable, open-source prep
 
 ## Known issues

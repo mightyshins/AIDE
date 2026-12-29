@@ -2,7 +2,7 @@
 
 Adaptive Intelligence for Daily Efficiency in workspace — local-first, ADHD-friendly project hub. Now/Next, capture, snippets, file tabs. Tauri.
 
-Status: **M1 shell** (config validator + project picker + Now/Next placeholder + zebra list demo). Design: `docs/M0-design.md`. Private working version first; portable/open-source later.
+Status: **M5 implemented, PC verify pending** (standard folder, Done/Skip/capture/snippets, files/markdown/modal+split, Colony config, actions/deploy/notifications, logo header). Design: `docs/M0-design.md`. Private working version first; portable/open-source later.
 
 ## Prerequisites (Windows)
 
@@ -26,8 +26,10 @@ Rust validator/whitelist tests: `cd src-tauri; cargo test`
 
 ## Config
 
-Project configs are TOML in `configs/` during development (`colony-drift.toml`, `frank.toml`), or set `AIDE_CONFIG_DIR` to a folder of `.toml` files. Schema + validation rules: `docs/M0-design.md` §2. Invalid configs load degraded with named errors; missing paths warn, never crash.
+Project configs are TOML in `configs/` during development, or set `AIDE_CONFIG_DIR` to a folder of `.toml` files. Local configs are gitignored (personal paths/hosts); copy the tracked sanitized template `configs/example.toml` to `configs/<your-project>.toml` and edit it. Schema + validation rules: `docs/M0-design.md` §2. Invalid configs load degraded with named errors; missing paths warn, never crash.
 
 ## Milestones
 
-M0 design ✓ · M1 shell+validator (this) · M2 checklist/snippets · M3 file tabs/zebra/markdown · M4 Colony working version · M5 actions/deploy/notifications · portable later.
+M0 design ✓ · M1 shell+validator · M2 checklist/snippets · M3 file tabs/zebra/markdown · M4 Colony working version · M5 actions/deploy/notifications (implemented, PC verify pending) · M6 portable/open-source later.
+
+Deploy note: `ssh_key` in config is a path handed to system ssh/scp (`-i`, BatchMode); AIDE never reads or stores credentials. Deploy target host must resolve via `~/.ssh/config`.

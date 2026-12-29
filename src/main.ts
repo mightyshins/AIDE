@@ -4,11 +4,17 @@ import { searchSnippets, parseTags, type Snippet } from "./lib/snippets";
 import { SHARED_FOLDERS, sharedMoveTargets, formatSize, stripTxtMarker, tabMoveTargets, isTextName, isImageName, joinSubdir, parentSubdir, type SharedFolder } from "./lib/files";
 import { renderMarkdown, isMarkdownName } from "./lib/markdown";
 import { parsePreviewLayout, shouldClosePreview, hasUnsavedEdits, PREVIEW_LAYOUT_KEY, type PreviewLayout } from "./lib/preview";
+import { deployReady, unreadCount, nowText, finishedToast, runningJobs } from "./lib/actions";
 
 interface ProjectInfo { slug: string; name: string; ok: boolean; warnings: string[]; errors: string[] }
 interface Item { text: string; done: boolean }
 interface MilestoneInfo { n: number; label: string; current: boolean }
 interface TabInfo { name: string; kind: string; readonly: boolean; exists: boolean }
+interface ActionInfo { name: string; confirm: boolean; readonly: boolean; detached: boolean }
+interface DeployInfo { name: string; target: string }
+interface HousekeepingInfo { name: string; confirm: boolean; undo: boolean }
+interface JobInfo { id: string; slug: string; label: string; status: string; log_name: string; started_label: string; detail: string }
+interface NotificationInfo { id: string; kind: string; title: string; body: string; read: boolean; created_label: string }
 interface ProjectState {
   slug: string; name: string; todo_exists: boolean; agents_exists: boolean;
   agents_preview: string; milestones: MilestoneInfo[];
@@ -16,10 +22,11 @@ interface ProjectState {
   readonly_browse: boolean; source_label: string; items: Item[];
   next: string | null; done: number; total: number; note: string;
   tabs: TabInfo[]; shared_root: string | null;
+  actions: ActionInfo[]; deploys: DeployInfo[]; housekeeping: HousekeepingInfo[];
 }
 interface FileEntry { name: string; is_dir: boolean; size: number }
 interface Preview { title: string; text: string; note: string; path: string; editable: boolean; image?: string | null }
-type UiTab = "checklist" | "files" | "snippets" | "agents" | "shared";
+type UiTab = "checklist" | "files" | "snippets" | "agents" | "shared" | "actions";
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
@@ -58,6 +65,10 @@ function demoState(slug: string): ProjectState {
     note: "Demo data (browser preview).",
     tabs: Object.keys(demoTabFiles).map((name) => ({ name, kind: "files", readonly: false, exists: true })),
     shared_root: "C:\\srv\\shared",
+    actions: [{ name: "Git status", confirm: false, readonly: true, detached: false },
+              { name: "Run tests", confirm: true, readonly: false, detached: false }],
+    deploys: [{ name: "LoreCodex \u2192 dagon", target: "dagon:/usr/share/nginx/html/cd-lore" }],
+    housekeeping: [{ name: "Move read reviews D \u2192 C", confirm: true, undo: true }],
   };
 }
 
@@ -96,6 +107,12 @@ type Undo =
   | { type: "rename"; kind: "tab" | "shared"; location: string; from: string; to: string }
   | { type: "stored"; kind: "tab" | "shared"; location: string; name: string; bucket: string; stored: string };
 let lastUndo: { label: string; undo: Undo } | null = null;
+let jobs: JobInfo[] = [];
+let notifications: NotificationInfo[] = [];
+let bellOpen = false;
+let dryRunDone: Record<string, boolean> = {};
+let hkUndo: Record<string, boolean> = {};
+let logView: { title: string; text: string } | null = null;
 let ctxMenu: { x: number; y: number; kind: "tab" | "shared"; name: string; size: number; isDir: boolean } | null = null;
 
 async function init() {
@@ -106,6 +123,7 @@ async function init() {
     if (list.length) { projects = list; current = list[0]; }
     snippets = await invokeFn!("snippets_list") as Snippet[];
     await refresh();
+    await pollJobsNotifications();
   } catch { render(); }
 }
 
@@ -484,6 +502,32 @@ function panelHtml(keep: { search: string }): string {
          ${listWithPreviewHtml(`<ul class="rows"><li tabindex="0" class="fileRow${previewCtx?.kind === "agents" ? " selected" : ""}">
            <button class="linkBtn" id="openAgentsRow">· AGENTS.md</button><span class="muted">assistant scope</span></li></ul>`)}`
       : `<p class="status">No AGENTS.md in project root.</p>`;
+    case "actions": return `
+      <h2>Actions</h2>
+      <ul class="rows">${state.actions.map((a) => `<li tabindex="0" class="fileRow">
+        <span class="linkBtn">${esc(a.name)} <span class="muted">${a.readonly ? "read-only" : ""}${a.detached ? " detached" : ""}${a.confirm ? " confirm" : ""}</span></span>
+        <button class="mini" data-run-action="${esc(a.name)}" data-confirm="${a.confirm}">Run</button></li>`).join("")
+        || `<li class="muted">No actions in config.</li>`}</ul>
+      <h2>Deploy</h2>
+      <ul class="rows">${state.deploys.map((d) => `<li tabindex="0" class="fileRow">
+        <span class="linkBtn">${esc(d.name)} <span class="muted">${esc(d.target)} · newer-only</span></span>
+        <button class="mini" data-deploy-dry="${esc(d.name)}">Dry-run</button>
+        <button class="mini" data-deploy-run="${esc(d.name)}" ${deployReady(dryRunDone, d.name) ? "" : "disabled title=\"Dry-run first\""}>Deploy</button></li>`).join("")
+        || `<li class="muted">No deploy in config.</li>`}</ul>
+      <p class="status">Dry-run first (ssh listing, nothing sent), then Deploy sends only newer files via scp + config ssh key. No passwords, ever.</p>
+      <h2>Housekeeping</h2>
+      <ul class="rows">${state.housekeeping.map((h) => `<li tabindex="0" class="fileRow">
+        <span class="linkBtn">${esc(h.name)}</span>
+        <button class="mini" data-hk-run="${esc(h.name)}" data-confirm="${h.confirm}">Run</button>
+        ${h.undo && hkUndo[h.name] ? `<button class="mini" data-hk-undo="${esc(h.name)}">Undo</button>` : ""}</li>`).join("")
+        || `<li class="muted">No housekeeping in config.</li>`}</ul>
+      <h2>Jobs</h2>
+      <ul class="rows">${jobs.map((j) => `<li tabindex="0" class="fileRow">
+        <span class="linkBtn">${esc(j.label)} <span class="muted">${esc(j.status)}${j.detail ? ` · ${esc(j.detail)}` : ""} · ${esc(j.started_label)}</span></span>
+        <button class="mini" data-job-log="${j.id}">Log</button></li>`).join("")
+        || `<li class="muted">No jobs yet this session.</li>`}</ul>
+      ${logView ? `<div class="preview"><div class="previewHead"><div class="label">${esc(logView.title)}</div>
+        <button class="mini" id="closeLogBtn">Close \u2715</button></div><pre>${esc(logView.text)}</pre></div>` : ""}`;
     case "shared": return `
       <div class="chips">${SHARED_FOLDERS.map((f) =>
         `<button class="chip ${f === sharedFolder ? "on" : ""}" data-shared="${f}" data-drop="${f}">${f}</button>`).join("")}
@@ -493,6 +537,81 @@ function panelHtml(keep: { search: string }): string {
       ${listWithPreviewHtml(fileRows(sharedFiles, "shared"))}
       <p class="status">Drag a file onto a folder chip, or use its → buttons. Moves confirm, never overwrite.</p>`;
   }
+}
+
+function localStamp(): string {
+  const d = new Date(), pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
+}
+
+async function pollJobsNotifications() {
+  if (!invokeFn) return;
+  try {
+    const [nextJobs, nextNotes] = await Promise.all([
+      invokeFn("list_jobs", { slug: current.slug }) as Promise<JobInfo[]>,
+      invokeFn("notifications_poll", { slug: current.slug }) as Promise<NotificationInfo[]>,
+    ]);
+    const doneToast = finishedToast(jobs, nextJobs);
+    for (const j of nextJobs)
+      if (j.status === "done" && j.label.endsWith(" (dry-run)"))
+        dryRunDone[j.label.slice(0, -" (dry-run)".length)] = true;
+    const changed = JSON.stringify([nextJobs, nextNotes]) !== JSON.stringify([jobs, notifications]);
+    jobs = nextJobs; notifications = nextNotes;
+    if (doneToast) toast = doneToast;
+    const ae = document.activeElement as HTMLElement | null;
+    const typing = ae && (ae.tagName === "TEXTAREA" ||
+      (ae.tagName === "INPUT" && !["capture", "snipSearch"].includes(ae.id)));
+    if (changed && !typing && previewMode !== "edit") render();
+  } catch { /* poll is best-effort; next tick retries */ }
+}
+
+function demoJob(label: string, onDone?: () => void) {
+  const job: JobInfo = { id: `demo${Date.now()}`, slug: current.slug, label,
+    status: "running", log_name: `run-demo-${localStamp()}.log`,
+    started_label: localStamp(), detail: "" };
+  jobs = [job, ...jobs]; render();
+  setTimeout(() => {
+    job.status = "done"; job.detail = "demo";
+    notifications = [{ id: `n${Date.now()}`, kind: "job", title: `${label}: done`,
+      body: "demo", read: false, created_label: localStamp() }, ...notifications];
+    toast = `${label}: done. Log ${job.log_name}`;
+    onDone?.(); render();
+  }, 800);
+}
+
+async function startJob(cmd: string, name: string, demoDone?: () => void) {
+  try {
+    if (invokeFn) {
+      const job = await invokeFn(cmd, { slug: current.slug, name, stamp: localStamp() }) as JobInfo;
+      jobs = [job, ...jobs.filter((j) => j.id !== job.id)];
+      toast = `${name} running. Log ${job.log_name}`;
+      render();
+      setTimeout(pollJobsNotifications, 1500);
+    } else demoJob(cmd === "deploy_dry_run" ? `${name} (dry-run)` : name, demoDone);
+  } catch (e) { toast = String(e); render(); }
+}
+
+async function runHousekeeping(name: string, undo: boolean) {
+  try {
+    if (invokeFn) {
+      const r = await invokeFn(undo ? "undo_housekeeping" : "run_housekeeping",
+        { slug: current.slug, name });
+      hkUndo[name] = !undo && r.can_undo;
+      toast = `${name}: ${r.moved.length} moved${r.skipped.length ? `, skipped ${r.skipped.join("; ")}` : ""}.`;
+      notifications = await invokeFn("notifications_list");
+    } else { hkUndo[name] = !undo; toast = `${name}: 0 moved (demo).`; }
+  } catch (e) { toast = String(e); }
+  render();
+}
+
+async function openLog(job: JobInfo) {
+  try {
+    const text = invokeFn
+      ? await invokeFn("job_log", { slug: current.slug, logName: job.log_name })
+      : `${job.label} demo log\n— done`;
+    logView = { title: job.log_name, text };
+  } catch (e) { toast = String(e); }
+  render();
 }
 
 function render() {
@@ -507,7 +626,8 @@ function render() {
   app.innerHTML = `
   <div class="pinned">
   <header>
-    <strong>AIDE</strong>
+    <img class="logo" src="/logo.png" alt="AIDE" />
+    <strong class="srOnly">AIDE</strong>
     <select id="picker" aria-label="Project">
       ${projects.map((p) => `<option value="${p.slug}" ${p.slug === current.slug ? "selected" : ""}>${esc(p.name)}${p.ok ? "" : " ⚠"}</option>`).join("")}
     </select>
@@ -516,9 +636,18 @@ function render() {
       ${state.milestones.map((m) => `<option value="${m.n}" ${viewing === m.n ? "selected" : ""}>${m.label}${m.current ? " · current" : ""}</option>`).join("")}
     </select>
     <span class="timer" id="timer" title="Session">00:00</span>
+    <button id="bellBtn" aria-label="Notifications" aria-expanded="${bellOpen}">Notifications${unreadCount(notifications) ? ` <span class="badge bellBadge">${unreadCount(notifications)}</span>` : ""}</button>
   </header>
+  ${bellOpen ? `<section class="bellPanel" aria-label="Notifications">
+    <div class="chips"><strong>Notifications</strong>
+      <button class="mini" id="markReadBtn">Mark all read</button>
+      <button class="mini" id="closeBellBtn">Close \u2715</button></div>
+    <ul class="rows">${notifications.map((n) => `<li tabindex="0" class="${n.read ? "doneItem" : ""}">
+      ${esc(n.title)} <span class="muted">${esc(n.body)} · ${esc(n.created_label)}</span></li>`).join("")
+      || `<li class="muted">Nothing yet. Watched-tab changes and finished jobs land here.</li>`}</ul>
+  </section>` : ""}
   <section class="strip">
-    <div><div class="label">NOW</div><div>Nothing running. Breathe.</div></div>
+    <div><div class="label">NOW</div><div>${esc(nowText(jobs))}</div></div>
     <div class="next"><div class="label">NEXT · ${state.done}/${state.total} · ${esc(state.source_label)}${state.readonly_browse ? " · read-only browse" : ""}</div>
     <div class="nextText">${esc(state.next ?? "All clear")}</div></div>
     <div class="btns">
@@ -539,6 +668,7 @@ function render() {
     ${tabBtn("snippets", "Snippets", String(snippets.length))}
     ${tabBtn("agents", "AGENTS")}
     ${tabBtn("shared", "Shared")}
+    ${tabBtn("actions", "Actions", runningJobs(jobs).length ? `${runningJobs(jobs).length} running` : "")}
   </nav>
   </div>
   <main class="panel">${panelHtml(keep)}</main>${modalPreviewHtml()}${ctxMenuHtml()}`;
@@ -553,8 +683,8 @@ function render() {
   }
   document.querySelector<HTMLSelectElement>("#picker")!.onchange = (e) => {
     current = projects.find((p) => p.slug === (e.target as HTMLSelectElement).value) ?? current;
-    viewing = null; preview = null; previewCtx = null; fileSubdir = "";
-    refresh().then(() => { if (uiTab === "files") loadTabFiles(); if (uiTab === "shared") loadShared(); });
+    viewing = null; preview = null; previewCtx = null; fileSubdir = ""; dryRunDone = {}; logView = null; jobs = [];
+    refresh().then(() => { if (uiTab === "files") loadTabFiles(); if (uiTab === "shared") loadShared(); pollJobsNotifications(); });
   };
   document.querySelector<HTMLSelectElement>("#milestone")!.onchange = (e) => {
     const v = (e.target as HTMLSelectElement).value;
@@ -673,6 +803,46 @@ function render() {
     } catch (e) { toast = String(e); }
     render();
   };
+  const bellBtn = document.querySelector<HTMLButtonElement>("#bellBtn");
+  if (bellBtn) bellBtn.onclick = () => { bellOpen = !bellOpen; render(); };
+  const closeBell = document.querySelector<HTMLButtonElement>("#closeBellBtn");
+  if (closeBell) closeBell.onclick = () => { bellOpen = false; render(); };
+  const markRead = document.querySelector<HTMLButtonElement>("#markReadBtn");
+  if (markRead) markRead.onclick = async () => {
+    try { notifications = invokeFn ? await invokeFn("notifications_mark_read")
+      : notifications.map((n) => ({ ...n, read: true })); }
+    catch (e) { toast = String(e); }
+    render();
+  };
+  app.querySelectorAll<HTMLButtonElement>("[data-run-action]").forEach((b) => b.onclick = () => {
+    const name = b.dataset.runAction!;
+    if (b.dataset.confirm === "true" && !window.confirm(`Run ${name}?`)) return;
+    startJob("run_action", name);
+  });
+  app.querySelectorAll<HTMLButtonElement>("[data-deploy-dry]").forEach((b) => b.onclick = () => {
+    const name = b.dataset.deployDry!;
+    dryRunDone[name] = false;
+    startJob("deploy_dry_run", name, () => { dryRunDone[name] = true; });
+  });
+  app.querySelectorAll<HTMLButtonElement>("[data-deploy-run]").forEach((b) => b.onclick = () => {
+    const name = b.dataset.deployRun!;
+    if (!window.confirm(`Deploy ${name}?\nOnly files newer than remote (from dry-run plan) are sent.`)) return;
+    dryRunDone[name] = false;
+    startJob("deploy_run", name);
+  });
+  app.querySelectorAll<HTMLButtonElement>("[data-hk-run]").forEach((b) => b.onclick = () => {
+    const name = b.dataset.hkRun!;
+    if (b.dataset.confirm === "true" && !window.confirm(`Run housekeeping: ${name}?`)) return;
+    runHousekeeping(name, false);
+  });
+  app.querySelectorAll<HTMLButtonElement>("[data-hk-undo]").forEach((b) => b.onclick = () =>
+    runHousekeeping(b.dataset.hkUndo!, true));
+  app.querySelectorAll<HTMLButtonElement>("[data-job-log]").forEach((b) => b.onclick = () => {
+    const job = jobs.find((j) => j.id === b.dataset.jobLog);
+    if (job) openLog(job);
+  });
+  const closeLog = document.querySelector<HTMLButtonElement>("#closeLogBtn");
+  if (closeLog) closeLog.onclick = () => { logView = null; render(); };
   const search = document.querySelector<HTMLInputElement>("#snipSearch");
   if (search) search.oninput = () => { const v = search.value; render();
     const el = document.querySelector<HTMLInputElement>("#snipSearch")!;
@@ -719,4 +889,5 @@ document.addEventListener("click", (e) => {
 });
 render();
 setInterval(tick, 1000);
+setInterval(pollJobsNotifications, 15000);
 init();

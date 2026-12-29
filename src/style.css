@@ -110,3 +110,11 @@ input:focus-visible, textarea:focus-visible { outline:2px solid var(--accent); o
 @media (prefers-color-scheme: light) {
   .modalCard { border-color:#c9d4e2; } .previewPane { border-color:#c9d4e2; }
 }
+
+/* M5: logo header, notifications bell/panel, actions */
+.logo { height:36px; width:auto; max-width:170px; object-fit:contain; flex:none; }
+.srOnly { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
+.bellBadge { background:var(--accent); color:#fff; border-radius:999px; padding:1px 7px; font-weight:650; }
+.bellPanel { border-bottom:1px solid #2c3646; background:var(--row-a); padding-bottom:4px; }
+.bellPanel .rows { max-height:40vh; overflow:auto; }
+@media (prefers-color-scheme: light) { .bellPanel { border-bottom-color:#c9d4e2; } }

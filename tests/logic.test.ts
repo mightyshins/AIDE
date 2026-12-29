@@ -130,3 +130,31 @@ test("preview close: Esc only when open; unsaved edit detection", () => {
   assert.equal(hasUnsavedEdits("render", "changed", "orig"), false);
   assert.equal(hasUnsavedEdits("edit", null, "orig"), false);
 });
+
+import { slugifyName, isShellProgram as isShell, deployReady, unreadCount, nowText, finishedToast } from "../src/lib/actions.ts";
+test("M5 slugify + shell guard", () => {
+  assert.equal(slugifyName("LoreCodex → dagon"), "lorecodex-dagon");
+  assert.equal(slugifyName("Git status"), "git-status");
+  assert.equal(isShell("C:\\Windows\\System32\\cmd.exe"), true);
+  assert.equal(isShell("powershell"), true);
+  assert.equal(isShell("git"), false);
+});
+test("M5 deploy gate + unread + now + finished toast", () => {
+  assert.equal(deployReady({}, "LoreCodex → dagon"), false);
+  assert.equal(deployReady({ "LoreCodex → dagon": true }, "LoreCodex → dagon"), true);
+  assert.equal(unreadCount([{ id: "1", read: false }, { id: "2", read: true }]), 1);
+  const run = [{ id: "j1", label: "Run tests", status: "running", log_name: "run-x.log" }];
+  assert.equal(nowText(run), "Run tests");
+  assert.equal(nowText([]), "Nothing running. Breathe.");
+  assert.match(finishedToast(run, [{ ...run[0], status: "done" }]) ?? "", /Run tests: done/);
+  assert.equal(finishedToast(run, run), null);
+});
+test("validator: shell action + bad deploy target refused", () => {
+  const base = { schema_version: 1, project: { name: "X", slug: "x", root: "C:\\x" } };
+  assert.equal(validateConfig({ ...base,
+    actions: [{ name: "Bad", command: ["powershell", "-c", "ls"] }] }).ok, false);
+  assert.equal(validateConfig({ ...base,
+    deploy: [{ name: "D", target: "dagon:relative", newer_only: true, confirm: true, dry_run_first: true }] }).ok, false);
+  assert.equal(validateConfig({ ...base,
+    deploy: [{ name: "D", target: "dagon:/usr/share/nginx/html/cd-lore", newer_only: true, confirm: true, dry_run_first: true, ssh_key: "C:\\srv\\.local\\dagon.key" }] }).ok, true);
+});

@@ -1,0 +1,64 @@
+# AIDE example project config — sanitized template, safe to commit.
+# Copy to configs/<your-project>.toml (gitignored) and edit the paths.
+# AIDE skips example.toml itself; it never appears in the project picker.
+# Config is code-adjacent: actions run argv arrays (never shell strings),
+# and every path must sit inside root/extra_roots (the whitelist).
+
+schema_version = 1
+
+[project]
+name = "My Project"
+slug = "my-project"
+root = "C:\\path\\to\\my-project"
+extra_roots = ["C:\\path\\to\\shared"]
+accent = "#3b82f6"
+
+# Optional shared exchange folder (incoming/outgoing/archive).
+[shared]
+root = "C:\\path\\to\\shared"
+
+[[tabs]]
+name = "Docs"
+path = "docs"
+kind = "markdown"
+
+[[tabs]]
+name = "Assets"
+path = "assets"
+kind = "images"
+watch = true
+
+[[tabs]]
+name = "Reference"
+path = "reference"
+kind = "files"
+readonly = true
+
+[checklist]
+path = "TODO.md"
+capture_section = "Capture"
+
+[checklist.milestones]
+pattern = "milestones\\M{n}.md"
+range = [0, 6]
+current = 0
+
+[[now_sources]]
+kind = "manual_pin"
+label = "Pinned"
+
+[[actions]]
+name = "Git status"
+command = ["git", "status", "--short"]
+readonly = true
+
+# Deploy example (uncomment + edit; newer-only/confirm/dry-run are enforced):
+# [[deploy]]
+# name = "Docs -> server"
+# source = "docs"
+# target = "user@example.com:/var/www/docs"
+# newer_only = true
+# confirm = true
+# dry_run_first = true
+# exclude = ["*.bak-*", "*.bak"]
+# ssh_key = "C:\\path\\to\\key"  # path only; AIDE never reads credentials

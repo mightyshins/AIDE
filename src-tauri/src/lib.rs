@@ -1,4 +1,5 @@
 mod config;
+mod jobs;
 use config::{is_inside_whitelist, parse_and_validate, whitelist_roots, Config};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -15,6 +16,13 @@ struct MilestoneInfo { n: u32, label: String, current: bool }
 #[derive(Serialize, Clone)]
 struct TabInfo { name: String, kind: String, readonly: bool, exists: bool }
 
+#[derive(Serialize, Clone)]
+struct ActionInfo { name: String, confirm: bool, readonly: bool, detached: bool }
+#[derive(Serialize, Clone)]
+struct DeployInfo { name: String, target: String }
+#[derive(Serialize, Clone)]
+struct HousekeepingInfo { name: String, confirm: bool, undo: bool }
+
 #[derive(Serialize)]
 struct ProjectState {
     slug: String, name: String,
@@ -24,6 +32,7 @@ struct ProjectState {
     source_label: String, items: Vec<Item>,
     next: Option<String>, done: usize, total: usize, note: String,
     tabs: Vec<TabInfo>, shared_root: Option<String>,
+    actions: Vec<ActionInfo>, deploys: Vec<DeployInfo>, housekeeping: Vec<HousekeepingInfo>,
 }
 
 #[derive(Serialize, Clone)]
@@ -48,7 +57,7 @@ fn config_dir() -> PathBuf {
     dev
 }
 
-fn data_dir() -> PathBuf {
+pub(crate) fn data_dir() -> PathBuf {
     if let Ok(d) = std::env::var("AIDE_DATA_DIR") { return PathBuf::from(d); }
     if let Ok(app) = std::env::var("APPDATA") { return PathBuf::from(app).join("AIDE"); }
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join(".aide-data")
@@ -59,6 +68,8 @@ fn load_configs() -> Vec<(Config, ProjectInfo)> {
     if let Ok(rd) = std::fs::read_dir(config_dir()) {
         for e in rd.flatten() {
             let p = e.path();
+            // example.toml is the tracked sanitized template, not a project.
+            if p.file_name().map(|x| x == "example.toml").unwrap_or(false) { continue; }
             if p.extension().map(|x| x == "toml").unwrap_or(false) {
                 if let Ok(text) = std::fs::read_to_string(&p) {
                     match parse_and_validate(&text) {
@@ -84,7 +95,7 @@ fn find_config(slug: &str) -> Result<Config, String> {
 }
 
 /// Whitelist check incl. symlink escape: canonicalize when the path exists.
-fn ensure_inside(cfg: &Config, path: &Path) -> Result<(), String> {
+pub(crate) fn ensure_inside(cfg: &Config, path: &Path) -> Result<(), String> {
     let roots = whitelist_roots(cfg);
     if !is_inside_whitelist(path, &roots) {
         return Err(format!("Path escapes whitelist: {}", path.display()));
@@ -209,6 +220,13 @@ fn project_state(cfg: &Config, viewing: Option<u32>) -> ProjectState {
         viewing_milestone: viewing, readonly_browse: readonly,
         source_label: label, total: items.len(), items, next, done, note,
         tabs, shared_root: cfg.shared.as_ref().map(|s| s.root.clone()),
+        actions: cfg.actions.iter().map(|a| ActionInfo { name: a.name.clone(),
+            confirm: a.confirm.unwrap_or(false), readonly: a.readonly,
+            detached: a.detached }).collect(),
+        deploys: cfg.deploy.iter().map(|d| DeployInfo { name: d.name.clone(),
+            target: d.target.clone() }).collect(),
+        housekeeping: cfg.housekeeping.iter().map(|h| HousekeepingInfo {
+            name: h.name.clone(), confirm: h.confirm, undo: h.undo }).collect(),
     }
 }
 
@@ -216,7 +234,7 @@ fn project_state(cfg: &Config, viewing: Option<u32>) -> ProjectState {
 
 const SHARED_FOLDERS: [&str; 3] = ["incoming", "outgoing", "archive"];
 
-fn tab_dir(cfg: &Config, tab: &config::Tab) -> Result<PathBuf, String> {
+pub(crate) fn tab_dir(cfg: &Config, tab: &config::Tab) -> Result<PathBuf, String> {
     let p = Path::new(&tab.path);
     let resolved = if p.is_absolute() { p.to_path_buf() }
         else { PathBuf::from(&cfg.project.root).join(p) };
@@ -224,7 +242,7 @@ fn tab_dir(cfg: &Config, tab: &config::Tab) -> Result<PathBuf, String> {
     Ok(resolved)
 }
 
-fn plain_filename(name: &str) -> Result<(), String> {
+pub(crate) fn plain_filename(name: &str) -> Result<(), String> {
     if name.is_empty() || name.contains('/') || name.contains('\\') || name == "." || name == ".." {
         return Err(format!("Not a plain filename: {name}"));
     }
@@ -315,7 +333,7 @@ fn preview_path(cfg: &Config, path: &Path, readonly: bool) -> Result<Preview, St
     }
 }
 
-fn shared_dir(cfg: &Config, folder: &str) -> Result<PathBuf, String> {
+pub(crate) fn shared_dir(cfg: &Config, folder: &str) -> Result<PathBuf, String> {
     if !SHARED_FOLDERS.contains(&folder) {
         return Err(format!("Unknown shared folder: {folder}"));
     }
@@ -408,7 +426,7 @@ fn resolve_file_sub(cfg: &Config, kind: &str, location: &str, name: &str, subdir
     Ok((path, readonly, dir))
 }
 
-fn move_path(src: &Path, dst: &Path) -> Result<(), String> {
+pub(crate) fn move_path(src: &Path, dst: &Path) -> Result<(), String> {
     if dst.exists() { return Err(format!("{} already exists — not overwriting.",
         dst.file_name().unwrap_or_default().to_string_lossy())); }
     if let Some(parent) = dst.parent() {
@@ -650,6 +668,49 @@ fn snippets_delete(id: String) -> Result<Vec<Snippet>, String> {
     Ok(list)
 }
 
+// --- M5 commands: actions / deploy / housekeeping / notifications ---
+// Typed only; names resolve against config, never raw argv/paths from UI.
+
+#[tauri::command]
+fn run_action(slug: String, name: String, stamp: Option<String>)
+    -> Result<jobs::JobInfo, String> {
+    jobs::run_action(&find_config(&slug)?, &name, stamp)
+}
+#[tauri::command]
+fn deploy_dry_run(slug: String, name: String, stamp: Option<String>)
+    -> Result<jobs::JobInfo, String> {
+    jobs::deploy_dry_run(&find_config(&slug)?, &name, stamp)
+}
+#[tauri::command]
+fn deploy_run(slug: String, name: String, stamp: Option<String>)
+    -> Result<jobs::JobInfo, String> {
+    jobs::deploy_run(&find_config(&slug)?, &name, stamp)
+}
+#[tauri::command]
+fn list_jobs(slug: String) -> Vec<jobs::JobInfo> { jobs::list_jobs(&slug) }
+#[tauri::command]
+fn job_log(slug: String, log_name: String) -> Result<String, String> {
+    jobs::job_log(&slug, &log_name)
+}
+#[tauri::command]
+fn run_housekeeping(slug: String, name: String)
+    -> Result<jobs::HousekeepingResult, String> {
+    jobs::run_housekeeping(&find_config(&slug)?, &name)
+}
+#[tauri::command]
+fn undo_housekeeping(slug: String, name: String)
+    -> Result<jobs::HousekeepingResult, String> {
+    jobs::undo_housekeeping(&find_config(&slug)?, &name)
+}
+#[tauri::command]
+fn notifications_list() -> Vec<jobs::Notification> { jobs::load_notifications() }
+#[tauri::command]
+fn notifications_poll(slug: String) -> Result<Vec<jobs::Notification>, String> {
+    Ok(jobs::poll_notifications(&find_config(&slug)?))
+}
+#[tauri::command]
+fn notifications_mark_read() -> Vec<jobs::Notification> { jobs::mark_all_read() }
+
 pub fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -657,7 +718,10 @@ pub fn run() {
             quick_capture, snippets_list, snippets_save, snippets_delete,
             list_tab_files, preview_tab_file, list_shared, preview_shared_file,
             move_shared, move_tab_file, rename_file, save_file,
-            file_contents, file_path, archive_file, restore_file
+            file_contents, file_path, archive_file, restore_file,
+            run_action, deploy_dry_run, deploy_run, list_jobs, job_log,
+            run_housekeeping, undo_housekeeping,
+            notifications_list, notifications_poll, notifications_mark_read
         ])
         .run(tauri::generate_context!())
         .expect("error while running AIDE");
@@ -697,7 +761,6 @@ mod tests {
         assert!(bucket_dir("colony-drift", "../etc").is_err());
         assert!(bucket_dir("../evil", "trash").is_err());
     }
-    #[test]
     #[test]
     fn image_and_subdir_guards() {
         assert_eq!(image_mime("sheet.PNG"), Some("image/png"));
