@@ -14,3 +14,5 @@ configs/*.toml
 !configs/example.toml
 .aide-data/
 *.msi
+
+/milestones/
