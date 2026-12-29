@@ -6,15 +6,10 @@
 ADHD-friendly project hub. One clear NEXT, visible state, low-friction
 capture. No accounts, no telemetry, no streaks, no shame.
 
-Status: **0.1.0, private working version** (M0–M5 implemented, M6 packaging
-in progress; PC verification ongoing). Not yet a public release.
-
-## Screenshots
-
-<!-- Placeholder: drop PNGs in docs/screenshots/ and link them here.
-     Wanted: Checklist/NOW bar, Files modal+split, Actions, Shared. -->
-_Screenshots coming with the first packaged build — see
-`docs/screenshots/`._
+Status: **0.1.0, private working version — M0–M6 done** (design, shell,
+standard folder, files/modal, Colony Drift working version,
+actions/deploy/notifications, packaging). Installers built and verified
+on Matty's PC 2026-12-29. Not yet a public release.
 
 ## What it does
 
@@ -56,11 +51,15 @@ picker; only the current milestone is editable via Done/Skip.
 
 ## Install (Windows)
 
-Packaged installers (NSIS `.exe` / MSI) are produced by `build.cmd`
-(see Build below) into `src-tauri/target/release/bundle/`. The NSIS
-installer is per-user (no admin) and downloads the WebView2 bootstrapper
-if needed. **First packaged build is not yet PC-verified** — until then,
-run from source.
+Packaged installers are produced locally by `build.cmd` (see Build
+below) — **local build output, not a download link**. Verified build
+2026-12-29 (BUILD PASS, 2 bundles):
+
+- NSIS: `src-tauri/target/release/bundle/nsis/AIDE_0.1.0_x64-setup.exe`
+  — **2.70 MiB**, per-user install (no admin), downloads the WebView2
+  bootstrapper if needed.
+- MSI: `src-tauri/target/release/bundle/msi/AIDE_0.1.0_x64_en-US.msi`
+  — **3.86 MiB**.
 
 ### First run / config
 
@@ -116,7 +115,7 @@ with "Access is denied" on `aide.exe`, an old AIDE is still running:
 M0 design ✓ · M1 shell+validator ✓ · M2 standard folder/Done/Skip/
 capture/snippets ✓ · M3 files/markdown/modal+split ✓ · M4 Colony Drift
 working version ✓ · M5 actions/deploy/notifications ✓ · M6 packaging/
-open-source prep (in progress, private). Detail: `milestones/`,
+open-source prep ✓ (private; installers built). Detail: `milestones/`,
 state: `TODO.md`, assistant scope: `AGENTS.md`.
 
 ## License
