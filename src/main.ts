@@ -1,6 +1,6 @@
 import { savedBrief } from "./handoff";
 import { draftId, readLocal, writeLocal, projectKey, type ReadingPlace } from "./lib/resume";
-import { highlightMarkdown, markdownEditor, bindMarkdownEditor } from "./lib/markdownEditor";
+import { setSnippetSource, highlightMarkdown, markdownEditor, bindMarkdownEditor } from "./lib/markdownEditor";
 import { newWorkspace } from "./workspace";
 import { installDrops, newHandoff, receiveFiles } from "./handoff";
 import "./style.css";
@@ -110,6 +110,47 @@ function availableSnippets() {
   return snippets.filter(s => !s.project || s.project === current.slug);
 }
 
+setSnippetSource(()=>snippets.filter(s=>!s.project || s.project===current.slug));
+function savedIds(group:string):string[] {
+  return readLocal<string[]>(projectKey(current.slug,group)) ?? [];
+}
+function toggleId(group:string,id:string) {
+  const saved=savedIds(group);
+  writeLocal(projectKey(current.slug,group),saved.includes(id)?saved.filter(x=>x!==id):[id,...saved]);
+}
+async function copyFromList(s:Snippet,button:HTMLButtonElement) {
+  const slug=current.slug;
+  try {
+    await writeClipboard(s.body);
+    if(current.slug!==slug)return;
+    writeLocal(projectKey(slug,"copiedSnippets"),[s.id,...savedIds("copiedSnippets").filter(id=>id!==s.id)].slice(0,10));
+    button.textContent="Copied ✓";
+    window.setTimeout(()=>{if(button.isConnected)button.textContent="Copy";},1600);
+  } catch {setToast("Copy failed. Select the text and copy manually.","error");render();}
+}
+function bindSnippetLists() {
+  app.querySelectorAll<HTMLButtonElement>("[data-star]").forEach(b=>b.onclick=()=>{
+    const id=b.dataset.star!;
+    toggleId("favourites",id);
+    render();
+    const stars=Array.from(app.querySelectorAll<HTMLButtonElement>("[data-star]"));
+    (stars.find(x=>x.dataset.star===id) ?? stars[0] ?? app.querySelector<HTMLButtonElement>("[data-collection]"))?.focus();
+  });
+  app.querySelectorAll<HTMLButtonElement>("[data-collection]").forEach(b=>b.onclick=()=>{
+    writeLocal(projectKey(current.slug,"collection"),b.dataset.collection);
+    snippetScroll=0;
+    const list=app.querySelector(".snippetList");
+    if(list)list.scrollTop=0;
+    render();
+    app.querySelector<HTMLButtonElement>("[data-collection][aria-pressed=true]")?.focus();
+  });
+  app.querySelectorAll<HTMLButtonElement>("[data-direct-copy]").forEach(b=>b.onclick=()=>{
+    const s=snippets.find(x=>x.id===b.dataset.directCopy);
+    if(s)void copyFromList(s,b);
+  });
+}
+
+
 function snippetWorkspace() {
   if (snippetProject !== current.slug) {
     snippetProject = current.slug;
@@ -119,8 +160,13 @@ function snippetWorkspace() {
     composing = false;
     editingSnippetId = null;
   }
+  const favourites=savedIds("favourites");
+  const recent=savedIds("copiedSnippets");
+  const collection=readLocal<string>(projectKey(current.slug,"collection")) ?? "All";
   const shown = searchSnippets(availableSnippets().filter(s =>
-    snippetFilter === "everything" || snippetFilter === "all" || (snippetFilter === "global" ? !s.project : !!s.project)), snippetQuery);
+    snippetFilter === "everything" || snippetFilter === "all" || (snippetFilter === "global" ? !s.project : !!s.project)), snippetQuery)
+    .filter(s=>collection==="Favourites"?favourites.includes(s.id):collection==="Recent"?recent.includes(s.id):true);
+  if(collection==="Recent") shown.sort((a,b)=>recent.indexOf(a.id)-recent.indexOf(b.id));
   const active = shown.find(s => s.id === selectedSnippet) ?? shown[0];
   selectedSnippet = active?.id ?? "";
   const meta = (s: Snippet) => `<span class="snippetMeta">${esc(s.project || "Global")} &nbsp; ${s.tags.map(tag => "#" + esc(tag)).join(" &nbsp; ")}</span>`;
@@ -130,11 +176,12 @@ function snippetWorkspace() {
       ${[["everything","All projects"],["all","Project + global"],["project",current.name],["global","Global only"]].map(([key,label]) =>
         `<option value="${key}" ${snippetFilter === key ? "selected" : ""}>${esc(label)}</option>`).join("")}
     </select>
+    ${["All","Favourites","Recent"].map(label=>`<button data-collection="${label}" aria-pressed="${collection===label}" ${composing?"disabled":""}>${label}</button>`).join("")}
     <button id="newSnippet" ${composing ? "disabled" : ""}>+ New snippet</button>
   </div>
   <div class="snippetSpace">
     <ul class="rows snippetList">${shown.map(s => `<li><button data-snippet="${esc(s.id)}" aria-pressed="${active === s}" ${composing ? "disabled" : ""}>
-      <strong>${esc(s.title)}</strong>${meta(s)}</button></li>`).join("") || `<li class="emptyState">${esc(emptyState(snippetQuery || snippetFilter !== "all" ? "snippets-search" : "snippets"))}</li>`}</ul>
+      <strong>${esc(s.title)}</strong>${meta(s)}</button><button data-star="${esc(s.id)}" aria-pressed="${favourites.includes(s.id)}" aria-label="Favourite ${esc(s.title)}" ${composing?"disabled":""}>${favourites.includes(s.id)?"★":"☆"}</button><button data-direct-copy="${esc(s.id)}" aria-label="Copy ${esc(s.title)}">Copy</button></li>`).join("") || `<li class="emptyState">${esc(emptyState(snippetQuery || snippetFilter !== "all" ? "snippets-search" : "snippets"))}</li>`}</ul>
     <section class="snippetDetail">${composing ? `
       <div class="snipForm">
         <h2>${editingSnippetId ? "Edit snippet" : "New snippet"}</h2>
@@ -474,7 +521,8 @@ async function resumeWorkspace() {
   selectedSnippet = readLocal<string>(projectKey(slug, "snippetId")) ?? "";
   snippetScroll = readLocal<number>(projectKey(slug, "snippetScroll")) ?? 0;
   snippetFilter = "all";
-  if (readLocal<string>(projectKey(slug, "snippetScope")) === "everything") snippetFilter = "everything";
+  const scope=readLocal<string>(projectKey(slug,"snippetScope"));
+  if(scope && ["everything","all","project","global"].includes(scope)) snippetFilter=scope;
   try {
     await refresh();
     if (turn !== workspaceEpoch || current.slug !== slug || state.slug !== slug) return;
@@ -1428,6 +1476,36 @@ function bindTasks() {
   };
 }
 
+const startingJobs=new Set<string>();
+function jobKey(name:string) {return projectKey(current.slug,"running/"+name);}
+function busyJob(name:string) {
+  return startingJobs.has(jobKey(name)) || jobs.some(j=>j.status==="running" && (j.label===name || j.label===name+" (dry-run)"));
+}
+function jobSummary(name:string) {
+  const latest=jobs.find(j=>j.label===name);
+  const previous=jobs.find(j=>j.label===name && j.status!=="running");
+  return `<span class="inlineJob" aria-live="polite">
+    ${busyJob(name)?"Running…":""}
+    ${previous?`Last · ${esc(previous.status)} · ${esc(previous.started_label)}`:""}
+    ${previous?.status==="failed"?`<button class="mini" data-failure="${esc(previous.id)}">Failure log</button>`:""}
+    ${latest?.status==="running"?`<button class="mini" data-failure="${esc(latest.id)}">Live log</button>`:""}
+  </span>`;
+}
+function bindJobRows() {
+  app.querySelectorAll<HTMLButtonElement>("[data-pin-action]").forEach(b=>b.onclick=()=>{
+    toggleId("pinnedActions",b.dataset.pinAction!);
+    render();
+    Array.from(app.querySelectorAll<HTMLButtonElement>("[data-pin-action]")).find(x=>x.dataset.pinAction===b.dataset.pinAction)?.focus();
+  });
+  app.querySelectorAll<HTMLButtonElement>("[data-failure]").forEach(b=>b.onclick=()=>{
+    const job=jobs.find(j=>j.id===b.dataset.failure);
+    if(job) void openLog(job);
+  });
+  app.querySelectorAll<HTMLButtonElement>("[data-run-action],[data-deploy-dry],[data-deploy-run]").forEach(b=>{
+    const name=b.dataset.runAction ?? b.dataset.deployDry ?? b.dataset.deployRun!;
+    b.disabled=busyJob(name) || (b.hasAttribute("data-deploy-run") && !deployReady(dryRunDone,name));
+  });
+}
 function panelHtml(keep: { search: string }): string {
   switch (uiTab) {
     case "checklist": return `
@@ -1449,11 +1527,14 @@ function panelHtml(keep: { search: string }): string {
       <div class="actionWorkspace">
         <section class="commandColumn" aria-label="Project commands">
           <div class="actionHeading"><h2>Actions</h2><button id="addAction">+ Add action</button></div>
-          ${state.actions.length ? `<ul class="rows">${state.actions.map(a => `<li class="fileRow">
+          ${state.actions.length ? `<ul class="rows">${[...state.actions].sort((a,b)=>Number(savedIds("pinnedActions").includes(b.name))-Number(savedIds("pinnedActions").includes(a.name))).map(a => `<li class="fileRow">
             <div><strong>${esc(a.name)}</strong><span class="muted">${[
               a.readonly && "Read-only", a.detached && "Detached", a.confirm && "Confirmation required"
             ].filter(Boolean).join(" · ")}</span></div>
+            ${jobSummary(a.name)}
+            <button class="mini" data-pin-action="${esc(a.name)}" aria-pressed="${savedIds("pinnedActions").includes(a.name)}" aria-label="Pin ${esc(a.name)}">${savedIds("pinnedActions").includes(a.name)?"Unpin":"Pin"}</button>
             <button class="mini" data-run-action="${esc(a.name)}" data-confirm="${a.confirm}">Run</button>
+            ${jobMenu(a.name,false)}
           </li>`).join("")}</ul>` : `<p class="muted">No actions configured for ${esc(current.name)}.</p>`}
           ${state.deploys.length ? `<h2>Deploy</h2>
             <ul class="rows">${state.deploys.map(d => `<li class="fileRow">
@@ -1466,6 +1547,7 @@ function panelHtml(keep: { search: string }): string {
           ${state.housekeeping.length ? `<ul class="rows">${state.housekeeping.map(h => `<li class="fileRow">
             <div><strong>${esc(h.name)}</strong><span class="muted">${h.source_glob && h.dest ? esc(h.source_glob + " → " + h.dest) : ""}</span></div>
             <button class="mini" data-hk-run="${esc(h.name)}" data-confirm="${h.confirm}">Run</button>
+            ${jobMenu(h.name,true)}
             ${h.undo && hkUndo[h.name] ? `<button class="mini" data-hk-undo="${esc(h.name)}">Undo</button>` : ""}
           </li>`).join("")}</ul>` : '<p class="muted">No housekeeping configured.</p>'}
         </section>
@@ -1531,7 +1613,114 @@ function localStamp(): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
 }
 
-function openJobForm(kind: "action" | "housekeeping") {
+interface SavedHousekeeping {
+  name:string;
+  source_glob:string;
+  dest:string;
+  confirm:boolean;
+  undo:boolean;
+}
+function jobMenu(name:string,housekeeping:boolean) {
+  return `            <button type="button" class="actionDots" data-housekeeping="${housekeeping}" data-action-menu="${esc(name)}" aria-label="More options for ${esc(name)}" aria-expanded="false" aria-haspopup="menu">⋯</button>
+            <div popover="auto" role="menu" class="actionMenu" aria-label="${esc(name)}">
+              <button type="button" role="menuitem" data-manage="edit">Edit</button>
+              <button type="button" role="menuitem" data-manage="delete">Delete</button>
+            </div>`;
+}
+interface SavedAction {
+  name:string;
+  command:string[];
+  cwd:string|null;
+  confirm:boolean|null;
+  readonly:boolean;
+  detached:boolean;
+  timeout_minutes:number|null;
+}
+function updateActionPins(oldName:string,newName?:string) {
+  const pins=savedIds("pinnedActions");
+  if(!pins.includes(oldName))return;
+  const updated=pins.filter(id=>id!==oldName);
+  if(newName)updated.unshift(newName);
+  writeLocal(projectKey(current.slug,"pinnedActions"),updated);
+}
+async function manageAction(name:string,remove:boolean,housekeeping:boolean) {
+  const slug=current.slug;
+  if(!invokeFn || busyJob(name)) {
+    setToast(invokeFn?"Wait for the action to finish.":"Open AIDE desktop to manage actions.","error");
+    render();return;
+  }
+  try {
+    const original:SavedAction|SavedHousekeeping=await invokeFn("action_details",{slug,name,housekeeping});
+    if(current.slug!==slug)return;
+    if(!remove) {openJobForm(housekeeping?"housekeeping":"action",original);return;}
+    const dialog=document.createElement("dialog");
+    dialog.className="handoff jobForm";
+    dialog.setAttribute("aria-labelledby","deleteActionTitle");
+    dialog.innerHTML=`<form><h2 id="deleteActionTitle">Delete ${esc(name)}?</h2>
+      <p>Remove this ${housekeeping?"housekeeping rule":"action"} from ${esc(current.name)}. AIDE backs up the project configuration and keeps existing logs.</p>
+      <output role="alert"></output>
+      <div class="handoffFoot"><button type="button" autofocus>Cancel</button><button type="submit">Delete ${housekeeping?"rule":"action"}</button></div></form>`;
+    document.body.append(dialog);
+    const cancel=dialog.querySelector("button")!;
+    const submit=dialog.querySelector<HTMLButtonElement>("[type=submit]")!;
+    cancel.onclick=()=>dialog.close();
+    dialog.onclose=()=>dialog.remove();
+    dialog.oncancel=e=>{if(submit.disabled)e.preventDefault();};
+    dialog.querySelector("form")!.onsubmit=async event=>{
+      event.preventDefault();
+      if(submit.disabled || slug!==current.slug || !invokeFn)return;
+      submit.disabled=cancel.disabled=true;
+      try {
+        await invokeFn("change_project_action",{slug,original,draft:null});
+        dialog.close();
+        if(current.slug!==slug)return;
+        if(housekeeping) delete hkUndo[name];
+        else updateActionPins(name);
+        setToast(name+" deleted.","success");
+        await refresh();
+      } catch(error) {
+        cancel.disabled=submit.disabled=false;
+        dialog.querySelector("output")!.textContent=String(error);
+      }
+    };
+    dialog.showModal();
+  } catch(error) {
+    if(current.slug===slug){setToast(String(error),"error");render();}
+  }
+}
+function bindActionMenus() {
+  app.querySelectorAll<HTMLButtonElement>("[data-action-menu]").forEach(trigger=>{
+    const menu=trigger.nextElementSibling as HTMLElement;
+    const name=trigger.dataset.actionMenu!;
+    const items=Array.from(menu.querySelectorAll("button"));
+    menu.ontoggle=()=>{
+      const open=menu.matches(":popover-open");
+      trigger.setAttribute("aria-expanded",String(open));
+      if(!open)return;
+      const rect=trigger.getBoundingClientRect();
+      menu.style.left=Math.max(4,rect.right-menu.offsetWidth)+"px";
+      menu.style.top=(rect.bottom+menu.offsetHeight+6>innerHeight?Math.max(4,rect.top-menu.offsetHeight-4):rect.bottom+4)+"px";
+      items[0].focus({preventScroll:true});
+    };
+    trigger.onclick=()=>menu.togglePopover();
+    trigger.onkeydown=e=>{
+      if(e.key==="ArrowDown"){e.preventDefault();menu.showPopover();}
+    };
+    menu.onkeydown=e=>{
+      if(e.key==="Escape"){e.preventDefault();e.stopPropagation();menu.hidePopover();trigger.focus();return;}
+      if(e.key==="ArrowDown" || e.key==="ArrowUp"){
+        e.preventDefault();
+        items[document.activeElement===items[0]?1:0].focus();
+      }
+    };
+    items.forEach(item=>item.onclick=()=>{
+      menu.hidePopover();
+      trigger.focus();
+      void manageAction(name,item.dataset.manage==="delete",trigger.dataset.housekeeping==="true");
+    });
+  });
+}
+function openJobForm(kind: "action" | "housekeeping", original?:SavedAction|SavedHousekeeping) {
   if (!invokeFn) {
     setToast("Open AIDE desktop to save project configuration.", "error"); render(); return;
   }
@@ -1542,7 +1731,7 @@ function openJobForm(kind: "action" | "housekeeping") {
   dialog.className = "handoff jobForm";
   dialog.setAttribute("aria-labelledby", "jobFormTitle");
   dialog.innerHTML = `<form>
-    <h2 id="jobFormTitle">${housekeeping ? "Add housekeeping" : "Add action"}</h2>
+    <h2 id="jobFormTitle">${housekeeping ? (original?"Edit housekeeping":"Add housekeeping") : original ? "Edit action" : "Add action"}</h2>
     <span class="muted">Project · ${esc(current.name)}</span>
     <label>Name<input name="name" required autofocus placeholder="${housekeeping ? "Archive Markdown drafts" : "Git status"}" /></label>
     ${housekeeping ? `
@@ -1569,6 +1758,22 @@ function openJobForm(kind: "action" | "housekeeping") {
   const error = form.querySelector("output")!;
   const summary = form.querySelector(".jobSummary")!;
   const input = (key: string) => form.elements.namedItem(key) as HTMLInputElement;
+  if(original && "source_glob" in original) {
+    const split=Math.max(original.source_glob.lastIndexOf("/"), original.source_glob.lastIndexOf("\\"));
+    input("name").value=original.name;
+    input("source").value=original.source_glob.slice(0,split+1).replace(/([^:])[\\\/]$/, "$1");
+    input("pattern").value=original.source_glob.slice(split+1);
+    input("dest").value=original.dest;
+  } else if(original && "command" in original) {
+    input("name").value=original.name;
+    input("program").value=original.command[0] ?? "";
+    input("args").value=original.command.slice(1).join("\n");
+    input("cwd").value=original.cwd ?? "";
+    input("confirm").checked=original.confirm ?? false;
+    input("readonly").checked=original.readonly;
+    input("detached").checked=original.detached;
+    input("minutes").value=String(original.timeout_minutes ?? "");
+  }
   const value = (key: string) => input(key).value.trim();
   function draft() {
     const name = value("name");
@@ -1579,7 +1784,9 @@ function openJobForm(kind: "action" | "housekeeping") {
     }
     const detached = input("detached").checked;
     input("minutes").disabled = detached;
-    const args = input("args").value.split(/\r?\n/).filter(line => line.trim().length);
+    const rawArgs=input("args").value;
+    const args = original && "command" in original && rawArgs===original.command.slice(1).join("\n").replace(/\r\n?/g,"\n")
+      ? original.command.slice(1) : rawArgs.split(/\r?\n/).filter(line => line.trim().length);
     const command = [value("program"), ...args];
     summary.textContent = "Command: " + command.map(arg => JSON.stringify(arg)).join(" ");
     return { kind, name, command, cwd: value("cwd") || null, detached,
@@ -1600,7 +1807,13 @@ function openJobForm(kind: "action" | "housekeeping") {
     saving = true;
     controls.forEach(c => c.disabled = true);
     try {
-      await invoke("add_project_job", { slug, draft: job });
+      if(original) {
+        await invoke("change_project_action",{slug,original,draft:job});
+        if(current.slug===slug) {
+          if(housekeeping) delete hkUndo[original.name];
+          else if(original.name!==job.name) updateActionPins(original.name,job.name);
+        }
+      } else await invoke("add_project_job", { slug, draft: job });
       dialog.close();
       if (current.slug === slug) {
         setToast(`${job.name} saved.`, "success");
@@ -1645,8 +1858,17 @@ function updateBackgroundStatus() {
       updated.scrollTop = scroll;
       if (focused && updated.contains(focused)) focused.focus({ preventScroll: true });
     }
-    app.querySelectorAll<HTMLButtonElement>("[data-deploy-run]").forEach(b =>
-      b.disabled = !deployReady(dryRunDone, b.dataset.deployRun!));
+    app.querySelectorAll<HTMLButtonElement>("[data-run-action]").forEach(b=>{
+      const info=b.parentElement?.querySelector(".inlineJob");
+      const updated=jobSummary(b.dataset.runAction!);
+      if(info && info.outerHTML!==updated) {
+        const focused=info.contains(document.activeElement);
+        const row=info.parentElement;
+        info.outerHTML=updated;
+        if(focused) row?.querySelector<HTMLButtonElement>("[data-failure],[data-pin-action]")?.focus({preventScroll:true});
+      }
+    });
+    bindJobRows();
   }
   if (toast && !app.querySelector(".toast")) {
     const note = document.createElement("p");
@@ -1672,9 +1894,11 @@ async function pollJobsNotifications() {
     ]);
     if (revision !== notificationRevision || slug !== current.slug) return;
     const doneToast = finishedToast(jobs, nextJobs);
-    for (const j of nextJobs)
-      if (j.status === "done" && j.label.endsWith(" (dry-run)"))
-        dryRunDone[j.label.slice(0, -" (dry-run)".length)] = true;
+    for (const deploy of state.deploys) {
+      const dryLabel=deploy.name+" (dry-run)";
+      const last=nextJobs.find(j=>j.label===dryLabel || j.label===deploy.name);
+      dryRunDone[deploy.name]=last?.label===dryLabel && last.status==="done" && !startingJobs.has(jobKey(deploy.name));
+    }
     const changed = JSON.stringify([nextJobs, nextNotes]) !== JSON.stringify([jobs, notifications]);
     jobs = nextJobs; notifications = nextNotes;
     if (doneToast && !toast && !preference("quiet")) setToast(doneToast, "success");
@@ -1698,15 +1922,22 @@ function demoJob(label: string, onDone?: () => void) {
 }
 
 async function startJob(cmd: string, name: string, demoDone?: () => void) {
+  if(busyJob(name))return;
+  const slug=current.slug;
+  const key=jobKey(name);
+  startingJobs.add(key);
+  bindJobRows();
   try {
     if (invokeFn) {
       const job = await invokeFn(cmd, { slug: current.slug, name, stamp: localStamp() }) as JobInfo;
+      if(slug!==current.slug)return;
       jobs = [job, ...jobs.filter((j) => j.id !== job.id)];
       setToast(`${name} running. Log ${job.log_name}`, "success");
       render();
       setTimeout(pollJobsNotifications, 1500);
     } else demoJob(cmd === "deploy_dry_run" ? `${name} (dry-run)` : name, demoDone);
-  } catch (e) { setToast(String(e), "error"); render(); }
+  } catch (e) { if(current.slug===slug){setToast(String(e), "error"); render();} }
+  finally { startingJobs.delete(key); if(current.slug===slug) bindJobRows(); }
 }
 
 async function runHousekeeping(name: string, undo: boolean) {
@@ -2288,10 +2519,12 @@ function render() {
     catch (e) { setToast(String(e), "error"); }
     render();
   };
+  bindActionMenus();
   const addAction = app.querySelector<HTMLButtonElement>("#addAction");
   if (addAction) addAction.onclick = () => openJobForm("action");
   const addHousekeeping = app.querySelector<HTMLButtonElement>("#addHousekeeping");
   if (addHousekeeping) addHousekeeping.onclick = () => openJobForm("housekeeping");
+  bindJobRows();
   app.querySelectorAll<HTMLButtonElement>("[data-run-action]").forEach((b) => b.onclick = () => {
     const name = b.dataset.runAction!;
     if (b.dataset.confirm === "true" && !window.confirm(`Run ${name}?`)) return;
@@ -2304,6 +2537,7 @@ function render() {
   });
   app.querySelectorAll<HTMLButtonElement>("[data-deploy-run]").forEach((b) => b.onclick = () => {
     const name = b.dataset.deployRun!;
+    if(busyJob(name) || !deployReady(dryRunDone,name))return;
     if (!window.confirm(`Deploy ${name}?\nOnly files newer than remote (from dry-run plan) are sent.`)) return;
     dryRunDone[name] = false;
     startJob("deploy_run", name);
@@ -2326,6 +2560,7 @@ function render() {
   const search = app.querySelector<HTMLInputElement>("#snipSearch");
   if (search) search.oninput = () => {
     snippetQuery = search.value;
+    writeLocal(projectKey(current.slug,"snippetQuery"),snippetQuery);
     const pos = search.selectionStart ?? search.value.length;
     if (list) list.scrollTop = 0;
     render();
@@ -2336,6 +2571,7 @@ function render() {
   const filter = app.querySelector<HTMLSelectElement>("#snippetFilter");
   if (filter) filter.onchange = () => {
     snippetFilter = filter.value;
+    writeLocal(projectKey(current.slug,"snippetScope"),snippetFilter);
     if (list) list.scrollTop = 0;
     render();
   };
@@ -2348,10 +2584,14 @@ function render() {
     };
   });
   const active = availableSnippets().find(s => s.id === selectedSnippet);
+  bindSnippetLists();
   const copy = app.querySelector<HTMLButtonElement>("#snippetCopy");
   if (copy && active) copy.onclick = async () => {
     try {
+      const slug=current.slug;
       await writeClipboard(active.body);
+      if(slug!==current.slug)return;
+      writeLocal(projectKey(slug,"copiedSnippets"),[active.id,...savedIds("copiedSnippets").filter(id=>id!==active.id)].slice(0,10));
       copiedId = active.id;
       copy.textContent = "Copied ✓";
       clearTimeout(copyTimer);

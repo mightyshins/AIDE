@@ -5,6 +5,13 @@ All notable changes to AIDE. Version in `package.json`,
 
 ## [Unreleased]
 
+- Housekeeping now has the same ⋯ menu as Actions. Edit opens the saved source folder, pattern and destination. Delete removes the rule after confirmation and leaves files in place.
+
+- Each action has a three-dot menu with Edit and Delete. Edit opens the saved settings and preserves pins when renamed. Delete asks for confirmation and keeps existing logs. Both operations back up the project TOML.
+
+- M11 — Favourite snippets, view the ten most recently copied snippets and copy directly from the list. Search and scope are saved per project. Insert project or global snippets at the selection in Markdown editors and replies.
+- Pin actions per project. Action rows show running state, the last session result and direct links to failure logs. Duplicate starts are blocked while running. Deployment readiness follows the latest dry-run or deployment.
+
 - M10 — Files supports filename search in the current folder, clickable breadcrumbs, project pins and the ten most recently previewed files.
 - Shared groups reply links under originals and provides links back from replies. Folder filters show unread Incoming items, saved drafts and replied messages.
 - Choose + Task in Files or Shared to capture a linked task in TODO.md. Select TODO.md in the milestone picker to open it. Missing documents leave the task intact.

@@ -1190,18 +1190,101 @@ enum JobDraft {
     Housekeeping { name: String, source: String, pattern: String, dest: String },
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum SavedJob {
+    Action(config::Action),
+    Housekeeping(config::Housekeeping),
+}
+
+#[tauri::command]
+fn action_details(slug: String, name: String, housekeeping: bool) -> Result<SavedJob, String> {
+    let (_, _, cfg) = editable_config(&slug)?;
+    if housekeeping {
+        cfg.housekeeping.into_iter().find(|h| h.name == name).map(SavedJob::Housekeeping)
+    } else {
+        cfg.actions.into_iter().find(|a| a.name == name).map(SavedJob::Action)
+    }.ok_or_else(|| "Job missing. Refresh the project.".into())
+}
+
+#[tauri::command]
+fn change_project_action(slug: String, original: SavedJob, draft: Option<JobDraft>) -> Result<(), String> {
+    if let Some(job) = &draft {
+        if matches!(job, JobDraft::Housekeeping { .. }) != matches!(&original,SavedJob::Housekeeping(_)) {
+            return Err("Job type changed.".into());
+        }
+    }
+    save_job(slug, draft, Some(original))
+}
+
 #[tauri::command]
 fn add_project_job(slug: String, draft: JobDraft) -> Result<(), String> {
+    save_job(slug, Some(draft), None)
+}
+
+fn patch_action(raw: &str, section: &str, index: usize, fields: Option<&str>) -> Result<String,String> {
+    use toml_edit::DocumentMut;
+    let mut doc = raw.parse::<DocumentMut>().map_err(|e| e.to_string())?;
+    let keys: &[&str] = if section == "housekeeping" {
+        &["name","kind","source_glob","dest","confirm","undo"]
+    } else { &["name","command","cwd","confirm","readonly","detached","timeout_minutes"] };
+    let actions = doc.get_mut(section).ok_or("Missing job section.")?;
+    if let Some(tables) = actions.as_array_of_tables_mut() {
+        let row = tables.get_mut(index).ok_or("Action missing.")?;
+        if let Some(text) = fields {
+            let replacement = text.parse::<DocumentMut>().map_err(|e| e.to_string())?;
+            for &key in keys {
+                if let Some(value) = replacement.get(key) {
+                    let mut new = value.clone();
+                    if let (Some(old),Some(v)) = (row.get(key).and_then(|x| x.as_value()),new.as_value_mut()) {
+                        *v.decor_mut() = old.decor().clone();
+                    }
+                    row.insert(key,new);
+                } else { row.remove(key); }
+            }
+        } else { tables.remove(index); }
+    } else if let Some(array) = actions.as_array_mut() {
+        let row = array.get_mut(index).and_then(|v| v.as_inline_table_mut()).ok_or("Expected an inline action.")?;
+        if let Some(text) = fields {
+            let replacement = text.parse::<DocumentMut>().map_err(|e| e.to_string())?;
+            for &key in keys {
+                if let Some(value) = replacement.get(key).and_then(|v| v.as_value()) {
+                    row.insert(key,value.clone());
+                } else { row.remove(key); }
+            }
+        } else { array.remove(index); }
+    } else { return Err("Unsupported action configuration.".into()); }
+    Ok(doc.to_string())
+}
+
+fn save_job(slug: String, draft: Option<JobDraft>, original: Option<SavedJob>) -> Result<(), String> {
     let _guard = CONFIG_EDIT.lock().map_err(|_| "Restart AIDE to edit configuration.")?;
     let (path, raw, cfg) = editable_config(&slug)?;
+    let housekeeping = matches!(&original, Some(SavedJob::Housekeeping(_)));
+    let index = if let Some(old) = &original {
+        let (name, rows) = match old {
+            SavedJob::Action(a) => (&a.name, cfg.actions.iter().map(|v| (&v.name, serde_json::to_value(v))).collect::<Vec<_>>()),
+            SavedJob::Housekeeping(h) => (&h.name, cfg.housekeeping.iter().map(|v| (&v.name, serde_json::to_value(v))).collect::<Vec<_>>()),
+        };
+        let matches: Vec<_> = rows.into_iter().enumerate().filter(|(_, (n,_))| *n == name).collect();
+        if matches.len() != 1 || matches[0].1.1.as_ref().map_err(|e| e.to_string())?
+            != &serde_json::to_value(old).map_err(|e| e.to_string())? {
+            return Err("Action changed. Refresh and reopen the menu.".into());
+        }
+        if jobs::list_jobs(&slug).iter().any(|j| j.label == *name && j.status == "running") {
+            return Err("Wait for the action to finish.".into());
+        }
+        Some(matches[0].0)
+    } else { None };
+    let updated = if let Some(draft) = draft {
     let name = match &draft {
         JobDraft::Action { name, .. } | JobDraft::Housekeeping { name, .. } => name.trim().to_owned(),
     };
     if name.is_empty() || name.chars().any(char::is_control) {
         return Err("Enter a job name.".into());
     }
-    if cfg.actions.iter().any(|a| a.name.eq_ignore_ascii_case(&name))
-        || cfg.housekeeping.iter().any(|h| h.name.eq_ignore_ascii_case(&name))
+    if cfg.actions.iter().enumerate().any(|(i,a)| (housekeeping || Some(i) != index) && a.name.eq_ignore_ascii_case(&name))
+        || cfg.housekeeping.iter().enumerate().any(|(i,h)| (!housekeeping || Some(i) != index) && h.name.eq_ignore_ascii_case(&name))
         || cfg.deploy.iter().any(|d| d.name.eq_ignore_ascii_case(&name)) {
         return Err("Choose a unique job name for this project.".into());
     }
@@ -1244,7 +1327,14 @@ fn add_project_job(slug: String, draft: JobDraft) -> Result<(), String> {
             ("housekeeping", toml::to_string(&task).map_err(|e| e.to_string())?)
         }
     };
-    let updated = format!("{raw}\n\n[[{section}]]\n{fields}\n");
+    if let Some(i) = index {
+        patch_action(&raw, section, i, Some(&fields))?
+    } else {
+        format!("{raw}\n\n[[{section}]]\n{fields}\n")
+    }
+    } else {
+        patch_action(&raw, if housekeeping { "housekeeping" } else { "actions" }, index.ok_or("Missing job.")?, None)?
+    };
     let (_, validation) = parse_and_validate(&updated)?;
     if !validation.ok { return Err(validation.errors.join("\n")); }
     if std::fs::read_to_string(&path).map_err(|e| e.to_string())? != raw {
@@ -1321,7 +1411,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             handoff::choose_attachments, handoff::mail_summary, handoff::create_outgoing, handoff::attach_outgoing, handoff::handoff_references,
             workspace::choose_workspace, workspace::workspace_plan, workspace::finish_workspace,
-            list_projects, project_ignore_rules, setup_project_layout, get_project_state, task_change, checklist_done, checklist_skip, checklist_toggle, add_project_folder, add_project_job,
+            list_projects, project_ignore_rules, setup_project_layout, get_project_state, task_change, checklist_done, checklist_skip, checklist_toggle, add_project_folder, add_project_job, action_details, change_project_action,
             add_milestone, quick_capture, snippets_list, snippets_save, snippets_update, snippets_delete,
             list_tab_files, preview_tab_file, list_shared, preview_shared_file,
             move_shared, move_tab_file, rename_file, save_file,
