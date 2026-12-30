@@ -147,13 +147,6 @@ Or rename `test.cmd.txt` / `build.cmd.txt` to `.cmd`. First
 with "Access is denied" on `aide.exe`, an old AIDE is still running:
 `taskkill /IM aide.exe /F`.
 
-## Milestones
-
-M0 design ✓ · M1 shell+validator ✓ · M2 standard folder/Done/Skip/
-capture/snippets ✓ · M3 files/markdown/modal+split ✓ · M4 Colony Drift
-working version ✓ · M5 actions/deploy/notifications ✓ · M6 packaging/
-open-source prep ✓ · M7 interface and project workflows (0.1.1). Local project notes are excluded from the public checkout.
-
 ## License
 
 MIT — see `LICENSE`. Private for now; public release is a later,
