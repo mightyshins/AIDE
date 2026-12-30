@@ -132,7 +132,7 @@ export function newWorkspace(activate: (slug: string) => Promise<void>, importin
         form.querySelector(".promptBox p")!.textContent = plan.prompt;
         const list = form.querySelector("ul")!;
         list.replaceChildren();
-        const entries = [".", "PROJECT.md", "README.md", "INSTRUCTIONS.md", "AGENTS.md", "TODO.md",
+        const entries = [".", "PROJECT.md", "README.md", "INSTRUCTIONS.md", "AGENTS.md", importing ? "TODO.md" : "AIDE/TODO.md",
           "incoming", "incoming/read", "outgoing", "outgoing/read", "context", plan.milestone_folder,
           "skills", "drafts", "approved", "archive"];
         for (const entry of entries) {

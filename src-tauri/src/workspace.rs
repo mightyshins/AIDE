@@ -178,7 +178,15 @@ pub fn finish_workspace(folder: String, name: String, slug: String, existing: Ve
         raw.push_str(&format!("\n[[tabs]]\nname = \"{label}\"\npath = \"{dir}\"\nkind = \"markdown\"\nreadonly = {}\n",
             matches!(label, "Context" | "Approved" | "Archive")));
     }
-    raw.push_str("\n[checklist]\npath = \"TODO.md\"\ncapture_section = \"Capture\"\n");
+    let local = root.join("AIDE/TODO.md");
+    if root.join("AIDE").is_symlink() || local.is_symlink() {
+        return Err("Check the AIDE folder and checklist for links.".into());
+    }
+    let todo = if !importing || (local.is_file() && !root.join("TODO.md").is_file()) {
+        "AIDE/TODO.md"
+    } else { "TODO.md" };
+    raw.push_str(&format!("\n[checklist]\npath = \"{todo}\"\ncapture_section = \"Capture\"\n"));
+    let introduction = if !importing {introduction.replace("TODO.md",todo)} else {introduction};
     let (cfg, validation) = parse_and_validate(&raw)?;
     if !validation.ok { return Err(validation.errors.join("\n")); }
     for (index, (src, dest)) in pending.iter().enumerate() {
@@ -204,17 +212,18 @@ pub fn finish_workspace(folder: String, name: String, slug: String, existing: Ve
         if *folder == "context/milestones" && plan.milestone_folder != *folder { continue; }
         checked_folder(&cfg, root, folder, true)?;
     }
+    if todo=="AIDE/TODO.md" { checked_folder(&cfg,root,"AIDE",true)?; }
     let starters = [
         ("README.md", format!("# {name}\n\nDescribe the project, installation and usage for GitHub readers.\n")),
         ("INSTRUCTIONS.md", format!("# Working in {name}\n\nStart with PROJECT.md for layout and handoffs. Keep the same base name and number each revision.\n\n## Suggested first prompt\n\n{PROMPT}\n")),
         ("AGENTS.md", format!("# {name} assistant rules\n\nRead PROJECT.md first. Follow INSTRUCTIONS.md and consult TODO.md. Ask for approval before edits. Never overwrite another version.\n")),
-        ("TODO.md", format!("# {name}\n\n## Now\n\n- [ ] Choose the first deliverable\n\n## Capture\n")),
+        (todo, format!("# {name}\n\n## Now\n\n- [ ] Choose the first deliverable\n\n## Capture\n")),
     ];
     for (entry, body) in starters {
-        if !kept(entry) {
+        if !kept(entry) && !(entry==todo && local.is_file() && todo=="AIDE/TODO.md") {
             let path = root.join(entry);
             ensure_inside(&cfg, &path)?;
-            create_text(&path, &body)?;
+            create_text(&path, &body.replace("TODO.md",todo))?;
         }
     }
     let intro = root.join("PROJECT.md");

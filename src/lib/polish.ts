@@ -1,6 +1,6 @@
 // M7 polish: settings, shortcuts, empty/loading copy, toast kinds.
 // Pure logic only — DOM/localStorage wiring lives in main.ts.
-export const APP_VERSION = "0.1.1";
+export const APP_VERSION = "0.1.2";
 export const SETTINGS_KEY = "aide.settings";
 
 export type Theme = "system" | "dark" | "light";

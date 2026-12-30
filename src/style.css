@@ -554,3 +554,10 @@ dialog.workspaceWizard { width:min(830px,94vw); padding:22px; }
   .captureRow { flex-wrap:wrap; }
   .captureRow select { flex:1 0 100%; max-width:100%; }
 }
+.checklistSetup pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:25vh; overflow:auto; }
+.checklistSetup .reviewTasks { max-height:34vh; overflow:auto; }
+.checklistSetup .reviewTasks label { padding:10px; overflow-wrap:anywhere; }
+.checklistSetup .reviewTasks label:nth-child(odd) { background:var(--row-a); }
+.checklistSetup .reviewTasks label:nth-child(even) { background:var(--row-b); }
+.checklistSetup [name=importTasks] { width:auto; }
+.checklistSetup :focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }

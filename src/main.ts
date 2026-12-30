@@ -1,3 +1,4 @@
+import { reviewChecklist } from "./checklistSetup";
 import { savedBrief } from "./handoff";
 import { draftId, readLocal, writeLocal, projectKey, type ReadingPlace } from "./lib/resume";
 import { setSnippetSource, highlightMarkdown, markdownEditor, bindMarkdownEditor } from "./lib/markdownEditor";
@@ -1185,7 +1186,7 @@ function documentShelf(group:string,docs=bookmarks(group)) {
 function captureDocument(doc:DocumentRef) {
   const dialog=document.createElement("dialog");
   dialog.className="taskMenu";
-  dialog.innerHTML=`<form><label>Task in TODO.md<input required value="Review ${esc(doc.name)}"></label>
+  dialog.innerHTML=`<form><label>Task in project checklist<input required value="Review ${esc(doc.name)}"></label>
     <p>${esc(doc.name)}</p><button type="submit">Create task</button> <button type="button">Cancel</button><output role="alert"></output></form>`;
   app.append(dialog);
   dialog.onclose=()=>dialog.remove();
@@ -1203,7 +1204,7 @@ function captureDocument(doc:DocumentRef) {
       if(current.slug!==doc.slug)return;
       if(viewing===null && result.source_label===state.source_label) state=result;
       else if(viewing===todoView) await refresh();
-      setToast("Task saved in TODO.md · Capture","success"); render();
+      setToast("Task saved in project checklist · Capture","success"); render();
     } catch(error){submit.disabled=false; dialog.querySelector("output")!.textContent=String(error);}
   };
   dialog.showModal();
@@ -1482,6 +1483,20 @@ function taskMenu(index:number) {
   };
   dialog.showModal();
 }
+async function chooseTasks() {
+  if(!invokeFn || !allowPreviewChange())return;
+  const slug=current.slug;
+  try {
+    await reviewChecklist(slug,invokeFn,async()=>{
+      if(slug!==current.slug)return;
+      viewing=state.milestones.length?todoView:null;
+      await refresh();
+      setToast("Checklist saved · "+state.source_label,"success");
+      render();
+    });
+  } catch(error){setToast(String(error),"error");render();}
+}
+
 function bindTasks() {
   const list=app.querySelector<HTMLElement>(".taskList");
   if (!list) return;
@@ -1635,6 +1650,7 @@ function panelHtml(keep: { search: string }): string {
       <div class="chips"><button id="openAgentsBtn" ${state.agents_exists ? "" : "disabled"}>AGENTS.md</button>
         <span class="muted">${state.agents_exists ? esc(current.name) + " · Assistant instructions" : esc(emptyState("agents"))}</span></div>
       <div class="chips"><button id="setupLayout" ${invokeFn ? "" : "disabled"}>Set up project folders</button><span class="muted">Create missing standard folders and starter files. Existing files are preserved.</span></div>
+      <div class="chips"><button id="chooseTasks">Choose checklist</button><span class="muted">Compare TODO.md and AIDE/TODO.md and review imports.</span></div>
       <h2>Project folders</h2>
       <ul class="rows">
         ${state.tabs.map(tab => `<li>${esc(tab.name)}</li>`).join("")}
@@ -1666,7 +1682,7 @@ function panelHtml(keep: { search: string }): string {
       <h2>About</h2>
       <ul class="rows aboutPanel">
         <li tabindex="0"><strong>AIDE</strong> <span class="muted">v${APP_VERSION} · Adaptive Intelligence for Daily Efficiency in workspace</span></li>
-        <li tabindex="0" class="muted">Local-first project hub. Standard folder: TODO.md (state) · AGENTS.md (assistant scope) · context/milestones/M{n}.md. No accounts, no telemetry; config is code-adjacent — only load configs you trust.</li>
+        <li tabindex="0" class="muted">Local-first project hub. Standard folder: Project checklist (state) · AGENTS.md (assistant scope) · context/milestones/M{n}.md. No accounts, no telemetry; config is code-adjacent — only load configs you trust.</li>
         <li tabindex="0" class="muted">Project: ${esc(state.name)} (${esc(state.slug)}) · ${invokeFn ? "Tauri (real files)" : "browser demo data"}</li>
       </ul>
       </section>
@@ -2107,7 +2123,7 @@ function render() {
       <option value="task">Task</option><option value="note">Note</option>
       <option value="snippet">Snippet</option><option value="outgoing">Outgoing handoff</option>
     </select>
-    <input id="capture" aria-label="Quick capture" placeholder="Quick capture → TODO.md (Enter · Ctrl+K)" value="${esc(keep.capture)}" />
+    <input id="capture" aria-label="Quick capture" placeholder="Quick capture → Project tasks (Enter · Ctrl+K)" value="${esc(keep.capture)}" />
     <button id="captureBtn">Capture</button>
   </div>
   ${loading ? `<p class="status loading" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span>${esc(loading)}</p>` : ""}
@@ -2181,6 +2197,7 @@ function render() {
           viewing = null; fileTab = ""; fileSubdir = ""; dryRunDone = {}; logView = null; jobs = [];
           await resumeWorkspace();
           await pollJobsNotifications();
+          if(importing && slug===current.slug)await chooseTasks();
         } catch (err) { setToast(String(err), "error"); render(); }
       }, importing);
       return;
@@ -2280,7 +2297,7 @@ function render() {
   destination.value=capture.value ? readLocal<string>(destinationKey) ?? "task" : "task";
   function updateCapture() {
     const task=destination.value==="task";
-    capture.placeholder=task?"Quick capture → TODO.md (Enter · Ctrl+K)":"Quick capture · Enter to open editor";
+    capture.placeholder=task?"Quick capture → Project tasks (Enter · Ctrl+K)":"Quick capture · Enter to open editor";
     captureButton.textContent=task?"Capture":"Continue";
     captureButton.disabled=pendingCaptures.has(slugAtCapture);
   }
@@ -2323,7 +2340,7 @@ function render() {
         const result=await invokeFn("quick_capture",{slug:slugAtCapture,text});
         saved();
         if(current.slug!==slugAtCapture)return;
-        if(viewing===null || viewing===todoView) state=result;
+        if(viewing===null) state=result;
         else await refresh();
       } else {
         const updated=applyCapture(demoMd,text);
@@ -2332,7 +2349,7 @@ function render() {
         state=demoState(current.slug);
         saved();
       }
-      if(current.slug===slugAtCapture)setToast("Task saved in TODO.md","success");
+      if(current.slug===slugAtCapture)setToast("Task saved in project checklist","success");
     } catch(error){
       if(current.slug===slugAtCapture)setToast(String(error),"error");
     } finally {
@@ -2489,6 +2506,8 @@ function render() {
   if (undoBtn) undoBtn.onclick = () => executeUndo();
   const toastClose = document.querySelector<HTMLButtonElement>("#toastClose");
   if (toastClose) toastClose.onclick = () => { setToast(""); lastUndo = null; toastClose.closest(".toast")?.remove(); };
+  const checklistButton=app.querySelector<HTMLButtonElement>("#chooseTasks");
+  if(checklistButton) checklistButton.onclick=()=>void chooseTasks();
   const setup = app.querySelector<HTMLButtonElement>("#setupLayout");
   if (setup) setup.onclick = async () => {
     if (!invokeFn || !window.confirm(`Set up ${current.name}? Create missing root files and folders and keep existing milestone folders in place. Also create handoff folders in ${state.shared_root ?? "the project root"}.`)) return;

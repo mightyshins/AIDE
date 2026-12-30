@@ -2,6 +2,7 @@ mod config;
 mod jobs;
 mod handoff;
 mod workspace;
+mod checklist_setup;
 use config::{is_inside_whitelist, parse_and_validate, whitelist_roots, Config};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -230,7 +231,7 @@ fn checklist_path(cfg: &Config, viewing: Option<u32>) -> (PathBuf, String, bool)
     let root = PathBuf::from(&cfg.project.root);
     let current = current_milestone(cfg, &root);
     // The picker reserves u32::MAX for the project TODO alongside numbered milestones.
-    if viewing == Some(u32::MAX) { return (root.join("TODO.md"), "TODO.md".into(), false); }
+    if viewing == Some(u32::MAX) { return checklist_setup::selected(cfg); }
     if let Some(n) = viewing {
         let p = root.join(milestone_dir(&root)).join(format!("M{n}.md"));
         let readonly = Some(n) != current;
@@ -240,12 +241,7 @@ fn checklist_path(cfg: &Config, viewing: Option<u32>) -> (PathBuf, String, bool)
         let p = root.join(milestone_dir(&root)).join(format!("M{n}.md"));
         if p.exists() { return (p, format!("{}/M{n}.md", milestone_dir(&root)), false); }
     }
-    let todo = root.join("TODO.md");
-    if todo.exists() { return (todo, "TODO.md".into(), false); }
-    if let Some(rel) = cfg.checklist.as_ref().and_then(|c| c.path.clone()) {
-        return (root.join(&rel), rel, false);
-    }
-    (todo, "TODO.md".into(), false)
+    checklist_setup::selected(cfg)
 }
 
 fn project_state(cfg: &Config, viewing: Option<u32>) -> ProjectState {
@@ -273,7 +269,7 @@ fn project_state(cfg: &Config, viewing: Option<u32>) -> ProjectState {
     }).collect();
     ProjectState {
         slug: cfg.project.slug.clone(), name: cfg.project.name.clone(),
-        todo_exists: root.join("TODO.md").exists(),
+        todo_exists: checklist_setup::selected(cfg).0.exists(),
         agents_exists: agents.exists(), agents_preview,
         milestones: milestone_files(&root).into_iter()
             .map(|n| MilestoneInfo { n, label: milestone_label(&root, n), current: Some(n) == current }).collect(),
@@ -402,6 +398,7 @@ fn setup_project_layout(slug: String) -> Result<(), String> {
     let cfg = find_config(&slug)?;
     let root = Path::new(&cfg.project.root);
     if !root.is_dir() { return Err("Project root is missing.".into()); }
+    if checklist_setup::selected(&cfg).1=="AIDE/TODO.md" {checked_folder(&cfg,root,"AIDE",true)?;}
     for folder in ["incoming", "incoming/read", "outgoing", "outgoing/read", "context",
                    "skills", "context/milestones", "drafts", "approved", "archive"] {
         if folder == "context/milestones" && milestone_dir(root) != folder { continue; }
@@ -418,7 +415,7 @@ fn setup_project_layout(slug: String) -> Result<(), String> {
         ("AGENTS.md", "# Assistant rules\n\nAsk for approval before making changes.\n"),
         ("TODO.md", "# TODO\n\n## Now\n\n## Capture\n")
     ] {
-        let path = root.join(name);
+        let path = if name=="TODO.md" {checklist_setup::selected(&cfg).0} else {root.join(name)};
         ensure_inside(&cfg, &path)?;
         if !path.exists() {
             use std::io::Write;
@@ -1024,7 +1021,10 @@ fn quick_capture(slug: String, text: String) -> Result<ProjectState, String> {
     if clean.is_empty() { return Err("Capture is empty.".into()); }
     let section = cfg.checklist.as_ref().and_then(|c| c.capture_section.clone())
         .unwrap_or_else(|| "Capture".into());
-    let todo = PathBuf::from(&cfg.project.root).join("TODO.md");
+    let todo = checklist_setup::selected(&cfg).0;
+    if todo == Path::new(&cfg.project.root).join("AIDE/TODO.md") {
+        checked_folder(&cfg,Path::new(&cfg.project.root),"AIDE",true)?;
+    }
     ensure_inside(&cfg, &todo)?;
     let md = match std::fs::read_to_string(&todo) {
         Ok(text) => text,
@@ -1448,7 +1448,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             handoff::choose_attachments, handoff::mail_summary, handoff::create_outgoing, handoff::attach_outgoing, handoff::handoff_references,
             workspace::choose_workspace, workspace::workspace_plan, workspace::finish_workspace,
-            list_projects, project_ignore_rules, setup_project_layout, get_project_state, task_change, checklist_done, checklist_skip, checklist_toggle, add_project_folder, add_project_job, action_details, change_project_action,
+            list_projects, project_ignore_rules, setup_project_layout, checklist_setup::checklist_options, checklist_setup::choose_checklist, get_project_state, task_change, checklist_done, checklist_skip, checklist_toggle, add_project_folder, add_project_job, action_details, change_project_action,
             add_milestone, quick_capture, capture_note, snippets_list, snippets_save, snippets_update, snippets_delete,
             list_tab_files, preview_tab_file, list_shared, preview_shared_file,
             move_shared, move_tab_file, rename_file, save_file,

@@ -3,7 +3,9 @@
 All notable changes to AIDE. Version in `package.json`,
 `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json` must match.
 
-## [Unreleased]
+## [0.1.2] — 2026-12-30
+
+- M13 — New projects use AIDE/TODO.md for tasks and Quick Capture. Adding an existing project opens a checklist review, also available under Settings → Choose checklist. Compare both files, select a destination and optionally import tasks after resolving conflicting checkmarks. Milestones remain separate in context/milestones/.
 
 - M12 — Quick Capture defaults to Task. Enter saves to TODO.md or opens a prefilled Note, Snippet or Outgoing handoff editor. Capture text stays available after cancellation or save errors.
 - Notes save as new Markdown files under the project drafts folder. Snippets default to the active project. Captured handoffs have a separate local draft, require a title and Markdown, and support optional attachments.

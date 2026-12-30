@@ -1,12 +1,12 @@
 # AIDE
 
-![AIDE logo](assets/logo.png)
+<img src="assets/logo.png" alt="AIDE" width="360" />
 
 **Adaptive Intelligence for Daily Efficiency in workspace** — a local-first,
 ADHD-friendly project hub. One clear NEXT, visible state, low-friction
 capture. No accounts, no telemetry, no streaks, no shame.
 
-Status: **0.1.1 · private release**. Includes M7 interface and project workflow updates.
+Status: **0.1.2 · release candidate**. Includes checklist, focus, file sharing, snippets, actions, quick capture and project setup improvements.
 See [the changelog](CHANGELOG.md) for release notes.
 
 ## What it does
@@ -93,6 +93,8 @@ picker; only the current milestone is editable via Done/Skip.
 
 ## Download for Windows (64-bit)
 
+Windows installers for v0.1.1
+     
 - [Download EXE installer](https://github.com/mightyshins/AIDE/releases/download/v0.1.1/AIDE_0.1.1_x64-setup.exe)
 - [Download MSI installer](https://github.com/mightyshins/AIDE/releases/download/v0.1.1/AIDE_0.1.1_x64_en-US.msi)
 
