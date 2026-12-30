@@ -496,6 +496,73 @@ function preference(name:string) { return readLocal<boolean>(projectKey(current.
 function compactNext(task:string) {
   return `<details><summary>${esc(task.slice(0,74))}${task.length>74?"…":""}</summary>${esc(task)}</details>`;
 }
+const pendingCaptures=new Set<string>();
+function captureEditor(kind:"note"|"snippet",text:string,saved:()=>void) {
+  const slug=current.slug;
+  const note=kind==="note";
+  const key=projectKey(slug,"capture-editor/"+kind);
+  const previous=readLocal<{seed:string;title:string;body:string;tags:string}>(key);
+  const recovered=previous?.seed===text?previous:null;
+  const dialog=document.createElement("dialog");
+  dialog.className="handoff jobForm captureEditor";
+  dialog.setAttribute("aria-labelledby","captureHeading");
+  dialog.innerHTML=`<form><h2 id="captureHeading">${note?"New note":"New snippet"}</h2>
+    <span class="muted">${esc(current.name)} · ${note?"drafts/ · Markdown":"Project snippet"}</span>
+    <label>Title<input name="title" required autofocus /></label>
+    ${note?"":'<label>Tags (comma separated)<input name="tags"></label>'}
+    <label>${note?"Markdown":"Snippet body"}<textarea name="body" required rows="9"></textarea></label>
+    <output role="alert"></output>
+    <div class="handoffFoot"><button type="button">Cancel</button>
+    <button type="submit" class="mini on">${note?"Save note":"Save snippet"}</button></div></form>`;
+  document.body.append(dialog);
+  const form=dialog.querySelector("form")!;
+  const title=form.querySelector("input")!;
+  const body=form.querySelector("textarea")!;
+  const tags=form.querySelector<HTMLInputElement>("[name=tags]");
+  const output=form.querySelector("output")!;
+  const cancel=form.querySelector("button")!;
+  const submit=form.querySelector<HTMLButtonElement>("[type=submit]")!;
+  title.value=recovered?.title ?? "";
+  body.value=recovered?.body ?? text;
+  if(tags)tags.value=recovered?.tags ?? "";
+  form.oninput=()=>{
+    output.textContent=writeLocal(key,{seed:text,title:title.value,body:body.value,tags:tags?.value??""})
+      ? "" : "Draft storage full. Copy your edits before closing.";
+  };
+  cancel.onclick=()=>dialog.close();
+  dialog.oncancel=e=>{if(submit.disabled)e.preventDefault();};
+  dialog.onclose=()=>dialog.remove();
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    if(submit.disabled || current.slug!==slug)return;
+    if(!title.value.trim() || !body.value.trim()){output.textContent="Enter a title and body.";return;}
+    if(!invokeFn){output.textContent="Open AIDE desktop to save.";return;}
+    const invoke=invokeFn;
+    const fields={title:title.value.trim(),body:body.value};
+    const controls=form.querySelectorAll<HTMLInputElement|HTMLTextAreaElement|HTMLButtonElement>("input,textarea,button");
+    controls.forEach(c=>c.disabled=true);
+    try {
+      let message="Project snippet saved.";
+      if(note){
+        const filename=await invoke("capture_note",{slug,...fields});
+        message="Saved drafts/"+filename;
+      } else {
+        const updated=await invoke("snippets_save",{...fields,tags:parseTags(tags!.value),project:slug});
+        if(current.slug===slug) snippets=updated;
+      }
+      writeLocal(key,null);
+      saved();
+      dialog.close();
+      if(current.slug===slug){setToast(message,"success");render();}
+    } catch(error){
+      controls.forEach(c=>c.disabled=false);
+      output.textContent=String(error);
+      submit.focus();
+    }
+  };
+  dialog.showModal();
+}
+
 function openCapture() {
   app.querySelector(".pinned")?.classList.add("showCapture");
   app.querySelector<HTMLInputElement>("#capture")?.focus();
@@ -2036,7 +2103,11 @@ function render() {
   </section>
   <div id="leftOffRow" hidden><label>Where I left off <textarea id="leftOffText" rows="2">${esc(readLocal<string>(projectKey(current.slug,"leftOff"))??"")}</textarea></label><button id="clearLeft">Clear</button><button id="hideLeft">Close</button></div>
   <div class="captureRow">
-    <input id="capture" placeholder="Quick capture → TODO.md (Enter · Ctrl+K)" value="${esc(keep.capture)}" />
+    <select id="captureDestination" aria-label="Quick capture destination">
+      <option value="task">Task</option><option value="note">Note</option>
+      <option value="snippet">Snippet</option><option value="outgoing">Outgoing handoff</option>
+    </select>
+    <input id="capture" aria-label="Quick capture" placeholder="Quick capture → TODO.md (Enter · Ctrl+K)" value="${esc(keep.capture)}" />
     <button id="captureBtn">Capture</button>
   </div>
   ${loading ? `<p class="status loading" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span>${esc(loading)}</p>` : ""}
@@ -2199,19 +2270,82 @@ function render() {
   pinned.querySelector(".captureRow")!.addEventListener("focusout",()=>{
     requestAnimationFrame(()=>{if(!pinned.querySelector(".captureRow :focus")) pinned.classList.remove("showCapture");});
   });
-  const capture = document.querySelector<HTMLInputElement>("#capture")!;
-  const captureKey = projectKey(current.slug, "capture");
-  capture.value = readLocal<string>(captureKey) ?? "";
-  capture.oninput = () => writeLocal(captureKey, capture.value || null);
-  const doCapture = () => {
-    const text = capture.value;
-    if (!text.trim()) return;
-    capture.value = "";
-    if (!invokeFn) writeLocal(captureKey, null);
-    act("quick_capture", { slug: current.slug, text }, () => applyCapture(demoMd, text));
+  const capture = app.querySelector<HTMLInputElement>("#capture")!;
+  const destination = app.querySelector<HTMLSelectElement>("#captureDestination")!;
+  const captureButton=app.querySelector<HTMLButtonElement>("#captureBtn")!;
+  const slugAtCapture=current.slug;
+  const captureKey=projectKey(slugAtCapture,"capture");
+  const destinationKey=projectKey(slugAtCapture,"captureDestination");
+  capture.value=readLocal<string>(captureKey) ?? "";
+  destination.value=capture.value ? readLocal<string>(destinationKey) ?? "task" : "task";
+  function updateCapture() {
+    const task=destination.value==="task";
+    capture.placeholder=task?"Quick capture → TODO.md (Enter · Ctrl+K)":"Quick capture · Enter to open editor";
+    captureButton.textContent=task?"Capture":"Continue";
+    captureButton.disabled=pendingCaptures.has(slugAtCapture);
+  }
+  updateCapture();
+  destination.onchange=()=>{
+    writeLocal(destinationKey,destination.value);
+    updateCapture();
   };
-  document.querySelector<HTMLButtonElement>("#captureBtn")!.onclick = doCapture;
-  capture.onkeydown = (e) => { if (e.key === "Enter") doCapture(); };
+  capture.oninput=()=>{
+    writeLocal(captureKey,capture.value || null);
+    if(!capture.value){destination.value="task";writeLocal(destinationKey,null);updateCapture();}
+  };
+  const doCapture=async()=>{
+    const text=capture.value;
+    if(!text.trim() || pendingCaptures.has(slugAtCapture))return;
+    writeLocal(captureKey,text);
+    writeLocal(destinationKey,destination.value);
+    const kind=destination.value;
+    const saved=()=>{
+      if(readLocal<string>(captureKey)===text)writeLocal(captureKey,null);
+      if(current.slug!==slugAtCapture)return;
+      const field=app.querySelector<HTMLInputElement>("#capture");
+      if(field && field.value!==text)return;
+      if(field)field.value="";
+      const selector=app.querySelector<HTMLSelectElement>("#captureDestination");
+      if(selector)selector.value="task";
+      writeLocal(destinationKey,null);
+      destination.value="task";
+      updateCapture();
+    };
+    if(kind==="note" || kind==="snippet"){captureEditor(kind,text,saved);return;}
+    if(kind==="outgoing"){
+      newHandoff(outgoingWorkspace(),undefined,{text,saved});
+      return;
+    }
+    pendingCaptures.add(slugAtCapture);
+    updateCapture();
+    try {
+      if(invokeFn){
+        const result=await invokeFn("quick_capture",{slug:slugAtCapture,text});
+        saved();
+        if(current.slug!==slugAtCapture)return;
+        if(viewing===null || viewing===todoView) state=result;
+        else await refresh();
+      } else {
+        const updated=applyCapture(demoMd,text);
+        if(updated===null)return;
+        demoMd=updated;
+        state=demoState(current.slug);
+        saved();
+      }
+      if(current.slug===slugAtCapture)setToast("Task saved in TODO.md","success");
+    } catch(error){
+      if(current.slug===slugAtCapture)setToast(String(error),"error");
+    } finally {
+      pendingCaptures.delete(slugAtCapture);
+      if(current.slug===slugAtCapture){
+        const focused=document.activeElement?.id==="capture";
+        render();
+        if(focused)openCapture();
+      }
+    }
+  };
+  captureButton.onclick=()=>void doCapture();
+  capture.onkeydown=e=>{if(e.key==="Enter" && !e.isComposing){e.preventDefault();void doCapture();}};
   app.querySelectorAll<HTMLButtonElement>("[data-uitab]").forEach((b) =>
     b.onclick = () => openTab(b.dataset.uitab as UiTab));
   app.querySelectorAll<HTMLButtonElement>("[data-filetab]").forEach((b) =>

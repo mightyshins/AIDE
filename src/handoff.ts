@@ -81,7 +81,7 @@ async function submitFiles(work: Workspace, files: Attachment[], title?: string,
 }
 
 type Original = { name: string; text: string; image?: string | null; note: string; markdown: boolean };
-type SavedBrief = { title: string; body: string; files: string[] };
+type SavedBrief = { title: string; body: string; files: string[]; seed?:string };
 function draftKey(key: string, original?: string) {
   return "aide.brief.v1:" + JSON.stringify([key, original ?? null]);
 }
@@ -93,13 +93,16 @@ export function savedBrief(key: string, original?: string): SavedBrief | null {
   } catch { return null; }
 }
 
-export function newHandoff(work: Workspace, original?: Original) {
+export function newHandoff(work: Workspace, original?: Original, capture?: {text:string; saved:()=>void}) {
   if (draft || saving) return;
   const dialog = document.createElement("dialog");
-  const stored = savedBrief(work.key, original?.name);
-  const key = draftKey(work.key, original?.name);
+  const draftScope = capture ? JSON.stringify(["quick-capture",work.key]) : work.key;
+  const stored = savedBrief(draftScope, original?.name);
+  const key = draftKey(draftScope, original?.name);
   const defaultTitle = original ? "Re: " + original.name : "";
-  const initial = stored?.body ?? "";
+  const changedCapture = capture && stored && stored.seed!==capture.text;
+  if(changedCapture && !window.confirm("Append this capture to the previous handoff draft? Cancel to keep both texts separate."))return;
+  const initial = changedCapture ? [stored?.body,capture?.text].filter(Boolean).join("\n\n") : stored?.body ?? capture?.text ?? "";
   const pending = [...(stored?.files ?? [])];
   dialog.className = "handoff";
   dialog.setAttribute("aria-labelledby", "handoffHeading");
@@ -152,7 +155,7 @@ export function newHandoff(work: Workspace, original?: Original) {
       if (title === defaultTitle && !body && !names.length) {
         localStorage.removeItem(key); hint.textContent = ""; return;
       }
-      localStorage.setItem(key, JSON.stringify({ title, body, files: names }));
+      localStorage.setItem(key, JSON.stringify({ title, body, files: names, seed:capture?.text }));
       hint.textContent = "Draft saved locally. Reattach files after closing.";
     } catch { hint.textContent = "Local storage unavailable. Copy the text before closing."; }
   }
@@ -170,6 +173,7 @@ export function newHandoff(work: Workspace, original?: Original) {
   setView(false);
   titleField.oninput = persist;
   if (stored) hint.textContent = "Draft restored.";
+  if (capture) persist();
   form.querySelector<HTMLButtonElement>("#discardBrief")!.onclick = () => {
     if (!window.confirm("Discard this draft and its attachment list?")) return;
     localStorage.removeItem(key);
@@ -248,7 +252,14 @@ export function newHandoff(work: Workspace, original?: Original) {
       const filename = await submitFiles(work, files, title, body, original?.name);
       completed = true;
       try { localStorage.removeItem(key); } catch { /* saved on disk */ }
-      dialog.onclose = () => { draft = null; dialog.remove(); if (filename) void work.created(filename, original?.name); };
+      dialog.onclose = () => {
+        draft = null;
+        dialog.remove();
+        if (filename) {
+          capture?.saved();
+          void work.created(filename, original?.name);
+        }
+      };
       dialog.close();
     } catch (error) {
       output.textContent = String(error);

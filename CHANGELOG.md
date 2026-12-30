@@ -5,6 +5,9 @@ All notable changes to AIDE. Version in `package.json`,
 
 ## [Unreleased]
 
+- M12 — Quick Capture defaults to Task. Enter saves to TODO.md or opens a prefilled Note, Snippet or Outgoing handoff editor. Capture text stays available after cancellation or save errors.
+- Notes save as new Markdown files under the project drafts folder. Snippets default to the active project. Captured handoffs have a separate local draft, require a title and Markdown, and support optional attachments.
+
 - Housekeeping now has the same ⋯ menu as Actions. Edit opens the saved source folder, pattern and destination. Delete removes the rule after confirmation and leaves files in place.
 
 - Each action has a three-dot menu with Edit and Delete. Edit opens the saved settings and preserves pins when renamed. Delete asks for confirmation and keeps existing logs. Both operations back up the project TOML.

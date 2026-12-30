@@ -981,6 +981,43 @@ fn add_milestone(slug: String, title: String) -> Result<ProjectState, String> {
 }
 
 #[tauri::command]
+fn capture_note(slug: String, title: String, body: String) -> Result<String, String> {
+    use std::io::Write;
+    let cfg = find_config(&slug)?;
+    let root = PathBuf::from(&cfg.project.root);
+    let folder = root.join("drafts");
+    ensure_inside(&cfg, &root)?;
+    ensure_inside(&cfg, &folder)?;
+    if folder.is_symlink() { return Err("The drafts folder must be inside the project.".into()); }
+    let title = title.trim();
+    if title.is_empty() || title.chars().any(char::is_control) || body.trim().is_empty() {
+        return Err("Enter a title and note.".into());
+    }
+    let stem: String = title.chars().take(80).map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' }).collect();
+    if !folder.exists() { std::fs::create_dir(&folder).map_err(|e| e.to_string())?; }
+    ensure_inside(&cfg, &folder)?;
+    let content = format!("# {title}\n\n{body}\n");
+    for i in 1..=1000 {
+        let name = if i == 1 { format!("note-{stem}.md") } else { format!("note-{stem}-{i}.md") };
+        plain_filename(&name)?;
+        let path = folder.join(&name);
+        ensure_inside(&cfg,&path)?;
+        let mut file = match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        };
+        if let Err(e) = file.write_all(content.as_bytes()).and_then(|_| file.sync_all()) {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err(e.to_string());
+        }
+        return Ok(name);
+    }
+    Err("Choose another note title.".into())
+}
+
+#[tauri::command]
 fn quick_capture(slug: String, text: String) -> Result<ProjectState, String> {
     let cfg = find_config(&slug)?;
     let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1412,7 +1449,7 @@ pub fn run() {
             handoff::choose_attachments, handoff::mail_summary, handoff::create_outgoing, handoff::attach_outgoing, handoff::handoff_references,
             workspace::choose_workspace, workspace::workspace_plan, workspace::finish_workspace,
             list_projects, project_ignore_rules, setup_project_layout, get_project_state, task_change, checklist_done, checklist_skip, checklist_toggle, add_project_folder, add_project_job, action_details, change_project_action,
-            add_milestone, quick_capture, snippets_list, snippets_save, snippets_update, snippets_delete,
+            add_milestone, quick_capture, capture_note, snippets_list, snippets_save, snippets_update, snippets_delete,
             list_tab_files, preview_tab_file, list_shared, preview_shared_file,
             move_shared, move_tab_file, rename_file, save_file,
             file_contents, file_path, archive_file, restore_file,
