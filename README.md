@@ -91,14 +91,12 @@ Checklist items are ordinary markdown: `- [ ] todo`, `- [x] done`
 backup and atomic write. Browse other milestones read-only from the
 picker; only the current milestone is editable via Done/Skip.
 
+## Download for Windows (64-bit)
+
+- [Download EXE installer](https://github.com/mightyshins/AIDE/releases/download/v0.1.1/AIDE_0.1.1_x64-setup.exe)
+- [Download MSI installer](https://github.com/mightyshins/AIDE/releases/download/v0.1.1/AIDE_0.1.1_x64_en-US.msi)
+
 ## Install (Windows)
-
-Packaged installers are produced locally by `build.cmd` (see Build
-below) — **local build output, not a download link**. Expected v0.1.1 installer paths after packaging:
-
-- NSIS: `src-tauri/target/release/bundle/nsis/AIDE_0.1.1_x64-setup.exe`
-  — per-user install, downloads the WebView2 bootstrapper if needed.
-- MSI: `src-tauri/target/release/bundle/msi/AIDE_0.1.1_x64_en-US.msi`
 
 ### First run / config
 
