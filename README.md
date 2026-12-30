@@ -6,10 +6,8 @@
 ADHD-friendly project hub. One clear NEXT, visible state, low-friction
 capture. No accounts, no telemetry, no streaks, no shame.
 
-Status: **0.1.0, private working version — M0–M6 done** (design, shell,
-standard folder, files/modal, Colony Drift working version,
-actions/deploy/notifications, packaging). Installers built and verified
-on Matty's PC 2026-12-29. Not yet a public release.
+Status: **0.1.1 · private release**. Includes M7 interface and project workflow updates.
+See [the changelog](CHANGELOG.md) for release notes.
 
 ## What it does
 
@@ -96,14 +94,11 @@ picker; only the current milestone is editable via Done/Skip.
 ## Install (Windows)
 
 Packaged installers are produced locally by `build.cmd` (see Build
-below) — **local build output, not a download link**. Verified build
-2026-12-29 (BUILD PASS, 2 bundles):
+below) — **local build output, not a download link**. Expected v0.1.1 installer paths after packaging:
 
-- NSIS: `src-tauri/target/release/bundle/nsis/AIDE_0.1.0_x64-setup.exe`
-  — **2.70 MiB**, per-user install (no admin), downloads the WebView2
-  bootstrapper if needed.
-- MSI: `src-tauri/target/release/bundle/msi/AIDE_0.1.0_x64_en-US.msi`
-  — **3.86 MiB**.
+- NSIS: `src-tauri/target/release/bundle/nsis/AIDE_0.1.1_x64-setup.exe`
+  — per-user install, downloads the WebView2 bootstrapper if needed.
+- MSI: `src-tauri/target/release/bundle/msi/AIDE_0.1.1_x64_en-US.msi`
 
 ### First run / config
 
@@ -159,7 +154,7 @@ with "Access is denied" on `aide.exe`, an old AIDE is still running:
 M0 design ✓ · M1 shell+validator ✓ · M2 standard folder/Done/Skip/
 capture/snippets ✓ · M3 files/markdown/modal+split ✓ · M4 Colony Drift
 working version ✓ · M5 actions/deploy/notifications ✓ · M6 packaging/
-open-source prep ✓ (private; installers built). Local project notes are excluded from the public checkout.
+open-source prep ✓ · M7 interface and project workflows (0.1.1). Local project notes are excluded from the public checkout.
 
 ## License
 

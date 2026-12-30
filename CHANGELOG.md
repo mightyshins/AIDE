@@ -3,7 +3,9 @@
 All notable changes to AIDE. Version in `package.json`,
 `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json` must match.
 
-## [Unreleased] — M7 polish
+## [0.1.1] — 2026-12-29
+
+### M7 — Interface and project workflows
 
 - AIDE remembers the last selected project between sessions and falls back
   to the first valid project if the saved selection is unavailable.
@@ -88,7 +90,7 @@ All notable changes to AIDE. Version in `package.json`,
 - Empty states with a next action, loading spinner + aria-live,
   kind-coloured toasts (errors stay until dismissed).
 
-## [Unreleased] — M6 packaging / open-source prep (private)
+### M6 — Packaging and open-source preparation (private)
 
 - Moved NOW to the header and placed Done and Skip side by side. Long tasks
   show a shorter heading with the full text under Details.

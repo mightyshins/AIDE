@@ -25,7 +25,7 @@ escape the folders and commands the user explicitly configured**.
 - **Git is read-only** (status/diff/log style actions only by
   convention in shipped configs).
 
-## Known limitations (0.1.0, private)
+## Known limitations (0.1.1, private)
 
 - CSP is currently `null` in `tauri.conf.json`; the frontend is local
   and markdown rendering escapes raw HTML / allowlists link schemes,
