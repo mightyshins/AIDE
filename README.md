@@ -93,10 +93,11 @@ picker; only the current milestone is editable via Done/Skip.
 
 ## Download for Windows (64-bit)
 
-Windows installers for v0.1.1
+Windows installers and source code for v0.1.2
      
-- [Download EXE installer](https://github.com/mightyshins/AIDE/releases/download/v0.1.1/AIDE_0.1.1_x64-setup.exe)
-- [Download MSI installer](https://github.com/mightyshins/AIDE/releases/download/v0.1.1/AIDE_0.1.1_x64_en-US.msi)
+- [Download EXE installer](https://github.com/mightyshins/AIDE/releases/download/v0.1.2/AIDE_0.1.2_x64-setup.exe)
+- [Download MSI installer](https://github.com/mightyshins/AIDE/releases/download/v0.1.2/AIDE_0.1.2_x64_en-US.msi)
+- [Download source code (.tar.gz)](https://github.com/mightyshins/AIDE/archive/refs/tags/v0.1.2.tar.gz)
 
 ## Install from source (Windows)
 
