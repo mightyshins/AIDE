@@ -26,7 +26,7 @@ export function toastAutoDismissMs(kind: ToastKind): number | null {
   return kind === "error" ? null : 5000;
 }
 
-export const UI_TABS = ["checklist", "files", "snippets", "agents", "shared", "actions", "settings"] as const;
+export const UI_TABS = ["checklist", "files", "snippets", "shared", "actions", "settings"] as const;
 export type ShortcutAction =
   | { type: "tab"; tab: typeof UI_TABS[number] }
   | { type: "focus-capture" } | { type: "done" } | { type: "skip" }
@@ -45,7 +45,7 @@ export interface KeyLike {
  */
 export function shortcutFor(e: KeyLike): ShortcutAction {
   const mod = !!(e.ctrlKey || e.metaKey);
-  if (mod && /^[1-7]$/.test(e.key)) return { type: "tab", tab: UI_TABS[Number(e.key) - 1] };
+  if (mod && /^[1-6]$/.test(e.key)) return { type: "tab", tab: UI_TABS[Number(e.key) - 1] };
   if (mod && e.key.toLowerCase() === "k") return { type: "focus-capture" };
   if (mod && e.key === ",") return { type: "settings" };
   if (mod && e.key.toLowerCase() === "r" && e.altKey) return { type: "refresh" };
@@ -56,7 +56,7 @@ export function shortcutFor(e: KeyLike): ShortcutAction {
 }
 
 export const SHORTCUT_HELP: { keys: string; does: string }[] = [
-  { keys: "Ctrl+1 … Ctrl+7", does: "Switch tab (Checklist, Files, Snippets, AGENTS, Shared, Actions, Settings)" },
+  { keys: "Ctrl+1 … Ctrl+6", does: "Switch tab (Checklist, Files, Snippets, Shared, Actions, Settings)" },
   { keys: "Ctrl+K", does: "Jump to quick capture" },
   { keys: "Alt+D / Alt+S", does: "Done / Skip the NEXT item" },
   { keys: "Ctrl+, or ?", does: "Settings + About + this list" },

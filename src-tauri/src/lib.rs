@@ -1,5 +1,7 @@
 mod config;
 mod jobs;
+mod handoff;
+mod workspace;
 use config::{is_inside_whitelist, parse_and_validate, whitelist_roots, Config};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -21,7 +23,7 @@ struct ActionInfo { name: String, confirm: bool, readonly: bool, detached: bool 
 #[derive(Serialize, Clone)]
 struct DeployInfo { name: String, target: String }
 #[derive(Serialize, Clone)]
-struct HousekeepingInfo { name: String, confirm: bool, undo: bool }
+struct HousekeepingInfo { name: String, source_glob: String, dest: String, confirm: bool, undo: bool }
 
 #[derive(Serialize)]
 struct ProjectState {
@@ -182,9 +184,10 @@ fn parse_items(md: &str) -> Vec<(usize, bool, String)> {
 }
 
 fn milestone_dir(root: &Path) -> &'static str {
-    if root.join("skills/milestones").is_dir() || !root.join("milestones").is_dir() {
-        "skills/milestones"
-    } else { "milestones" }
+    if root.join("context/milestones").is_dir() { "context/milestones" }
+    else if root.join("skills/milestones").is_dir() { "skills/milestones" }
+    else if root.join("milestones").is_dir() { "milestones" }
+    else { "context/milestones" }
 }
 
 fn milestone_files(root: &Path) -> Vec<u32> {
@@ -193,7 +196,9 @@ fn milestone_files(root: &Path) -> Vec<u32> {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_lowercase();
             if let Some(num) = name.strip_prefix('m').and_then(|s| s.strip_suffix(".md")) {
-                if let Ok(n) = num.parse::<u32>() { ns.push(n); }
+                if let Ok(n) = num.parse::<u32>() {
+                    if e.file_type().map(|t| t.is_file()).unwrap_or(false) { ns.push(n); }
+                }
             }
         }
     }
@@ -214,11 +219,16 @@ fn milestone_label(root: &Path, n: u32) -> String {
 }
 
 /// Resolve the checklist file to view. Standard folder first:
-/// skills/milestones/M{n}.md when browsing/current exists, else TODO.md,
+/// context/milestones/M{n}.md when browsing/current exists, else TODO.md,
 /// else configured checklist path.
+fn current_milestone(cfg: &Config, root: &Path) -> Option<u32> {
+    cfg.checklist.as_ref().and_then(|c| c.milestones.as_ref().map(|m| m.current))
+        .or_else(|| milestone_files(root).into_iter().next())
+}
+
 fn checklist_path(cfg: &Config, viewing: Option<u32>) -> (PathBuf, String, bool) {
     let root = PathBuf::from(&cfg.project.root);
-    let current = cfg.checklist.as_ref().and_then(|c| c.milestones.as_ref().map(|m| m.current));
+    let current = current_milestone(cfg, &root);
     if let Some(n) = viewing {
         let p = root.join(milestone_dir(&root)).join(format!("M{n}.md"));
         let readonly = Some(n) != current;
@@ -238,7 +248,7 @@ fn checklist_path(cfg: &Config, viewing: Option<u32>) -> (PathBuf, String, bool)
 
 fn project_state(cfg: &Config, viewing: Option<u32>) -> ProjectState {
     let root = PathBuf::from(&cfg.project.root);
-    let current = cfg.checklist.as_ref().and_then(|c| c.milestones.as_ref().map(|m| m.current));
+    let current = current_milestone(cfg, &root);
     let (path, label, readonly) = checklist_path(cfg, viewing);
     let mut note = String::new();
     let mut items: Vec<Item> = Vec::new();
@@ -273,12 +283,84 @@ fn project_state(cfg: &Config, viewing: Option<u32>) -> ProjectState {
         deploys: cfg.deploy.iter().map(|d| DeployInfo { name: d.name.clone(),
             target: d.target.clone() }).collect(),
         housekeeping: cfg.housekeeping.iter().map(|h| HousekeepingInfo {
-            name: h.name.clone(), confirm: h.confirm, undo: h.undo }).collect(),
+            name: h.name.clone(), source_glob: h.source_glob.clone(), dest: h.dest.clone(), confirm: h.confirm, undo: h.undo }).collect(),
     }
 }
 
 // --- Files (config tabs) + Shared (incoming/outgoing/archive) ---
 
+const LOCAL_RULES: [&str; 12] = [
+    "*.bak", "*.bak-*", "/AGENTS.md", "/TODO.md", "/context/", "/skills/",
+    "/incoming/", "/outgoing/", "/drafts/", "/approved/", "/archive/", "/milestones/",
+];
+
+fn ignore_target(cfg: &Config) -> Result<PathBuf, String> {
+    let root = Path::new(&cfg.project.root);
+    let path = root.join(".gitignore");
+    ensure_inside(cfg, &path)?;
+    if let Ok(meta) = std::fs::symlink_metadata(&path) {
+        if !meta.is_file() { return Err("Expected a regular .gitignore file.".into()); }
+    }
+    Ok(path)
+}
+
+fn missing_rules(cfg: &Config) -> Result<Vec<String>, String> {
+    let path = ignore_target(cfg)?;
+    let root = path.parent().ok_or("Missing project root.")?;
+    if !root.join(".git").exists() { return Ok(vec![]); }
+    let probes: Vec<String> = LOCAL_RULES.iter().map(|rule| match *rule {
+        "*.bak" => "TODO.md.bak".into(),
+        "*.bak-*" => "TODO.md.bak-1".into(),
+        _ => rule.trim_start_matches('/').to_string(),
+    }).collect();
+    let mut git = std::process::Command::new("git");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        git.creation_flags(0x08000000);
+    }
+    let result = git.current_dir(root).args(["check-ignore", "--no-index", "-z", "--"]).args(&probes).output();
+    let ignored = match result {
+        Ok(out) if matches!(out.status.code(), Some(0) | Some(1)) =>
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        _ => {
+            let raw = if path.exists() {
+                std::fs::read_to_string(&path).map_err(|e| e.to_string())?
+            } else { String::new() };
+            return Ok(LOCAL_RULES.iter().filter(|rule| !raw.lines().any(|l| l.trim() == **rule))
+                .map(|rule| rule.to_string()).collect());
+        }
+    };
+    Ok(LOCAL_RULES.iter().zip(probes).filter_map(|(rule, probe)| {
+        if ignored.split('\0').any(|p| p == probe) { None } else { Some(rule.to_string()) }
+    }).collect())
+}
+
+#[tauri::command]
+fn project_ignore_rules(slug: String, add: bool) -> Result<Vec<String>, String> {
+    let cfg = find_config(&slug)?;
+    let rules = missing_rules(&cfg)?;
+    if !add || rules.is_empty() { return Ok(rules); }
+    let path = ignore_target(&cfg)?;
+    let mut raw = if path.exists() {
+        std::fs::read_to_string(&path).map_err(|e| e.to_string())?
+    } else { String::new() };
+    for suffix in [".bak", ".tmp"] {
+        let sibling = path.with_file_name(format!(".gitignore{suffix}"));
+        ensure_inside(&cfg, &sibling)?;
+        if sibling.symlink_metadata().is_ok() {
+            return Err(format!("{} already exists. Keep it safe before retrying.", sibling.display()));
+        }
+    }
+    let newline = if raw.contains("\r\n") { "\r\n" } else { "\n" };
+    if !raw.is_empty() && !raw.ends_with('\n') { raw.push_str(newline); }
+    raw.push_str("# AIDE local workspace");
+    raw.push_str(newline);
+    raw.push_str(&rules.join(newline));
+    raw.push_str(newline);
+    write_with_backup(&path, &raw)?;
+    Ok(vec![])
+}
 const SHARED_FOLDERS: [&str; 6] = ["incoming", "incoming/read", "outgoing", "outgoing/read", "approved", "archive"];
 
 fn exchange_root(cfg: &Config) -> String {
@@ -317,16 +399,9 @@ fn setup_project_layout(slug: String) -> Result<(), String> {
     let root = Path::new(&cfg.project.root);
     if !root.is_dir() { return Err("Project root is missing.".into()); }
     for folder in ["incoming", "incoming/read", "outgoing", "outgoing/read", "context",
-                   "skills/milestones", "drafts", "approved", "archive"] {
-        if folder == "skills/milestones" && root.join("milestones").is_dir()
-            && !root.join(folder).exists() {
-            checked_folder(&cfg, root, "skills", true)?;
-            let old = checked_folder(&cfg, root, "milestones", false)?;
-            let new = checked_folder(&cfg, root, folder, false)?;
-            std::fs::rename(old, new).map_err(|e| e.to_string())?;
-        } else {
-            checked_folder(&cfg, root, folder, true)?;
-        }
+                   "skills", "context/milestones", "drafts", "approved", "archive"] {
+        if folder == "context/milestones" && milestone_dir(root) != folder { continue; }
+        checked_folder(&cfg, root, folder, true)?;
     }
     if cfg.shared.is_some() {
         for folder in SHARED_FOLDERS {
@@ -336,7 +411,7 @@ fn setup_project_layout(slug: String) -> Result<(), String> {
     for (name, body) in [
         ("README.md", "# Start here\n\nDescribe the project and link to TODO.md.\n"),
         ("INSTRUCTIONS.md", "# Instructions\n\nRecord project conventions and review steps here.\n"),
-        ("AGENTS.md", "# Assistant rules\n\nAsk Matty before making changes. Only Matty approves deliverables.\n"),
+        ("AGENTS.md", "# Assistant rules\n\nAsk for approval before making changes.\n"),
         ("TODO.md", "# TODO\n\n## Now\n\n## Capture\n")
     ] {
         let path = root.join(name);
@@ -352,7 +427,7 @@ fn setup_project_layout(slug: String) -> Result<(), String> {
 
 pub(crate) fn tab_dir(cfg: &Config, tab: &config::Tab) -> Result<PathBuf, String> {
     let p = Path::new(&tab.path);
-    if p == Path::new("milestones") || p == Path::new("skills/milestones") {
+    if p == Path::new("milestones") || p == Path::new("skills/milestones") || p == Path::new("context/milestones") {
         let root = Path::new(&cfg.project.root);
         return checked_folder(cfg, root, milestone_dir(root), false);
     }
@@ -500,21 +575,53 @@ fn preview_shared_file(slug: String, folder: String, name: String) -> Result<Pre
 
 /// Move within shared folders. UI confirms first; never overwrites.
 #[tauri::command]
-fn move_shared(slug: String, folder: String, name: String, dest: String)
+fn move_shared(slug: String, folder: String, name: String, dest: String, attachments: Option<Vec<String>>)
     -> Result<Vec<FileEntry>, String> {
-    plain_filename(&name)?;
+    static MAIL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = MAIL_LOCK.lock().map_err(|_| "Restart AIDE to move files.")?;
     if folder == dest { return Err("Already in that folder.".into()); }
     let cfg = find_config(&slug)?;
-    let src = shared_dir(&cfg, &folder)?.join(&name);
+    let source = shared_dir(&cfg, &folder)?;
     shared_dir(&cfg, &dest)?;
-    let dst_dir = checked_folder(&cfg, Path::new(&exchange_root(&cfg)), &dest, true)?;
-    let dst = dst_dir.join(&name);
-    ensure_inside(&cfg, &src)?;
-    ensure_inside(&cfg, &dst)?;
-    if !std::fs::symlink_metadata(&src).map_err(|e| e.to_string())?.is_file() { return Err("Choose a regular file.".into()); }
-    if dst.exists() { return Err(format!("{name} already exists in {dest} — not overwriting.")); }
-    std::fs::create_dir_all(&dst_dir).map_err(|e| format!("Cannot create {dest}: {e}"))?;
-    std::fs::rename(&src, &dst).map_err(|e| format!("Move failed: {e}"))?;
+    let target = checked_folder(&cfg, Path::new(&exchange_root(&cfg)), &dest, true)?;
+    let mut names = attachments.unwrap_or_default();
+    if !names.is_empty() {
+        let mailbox = folder.strip_suffix("/read").unwrap_or(&folder);
+        if !matches!(mailbox, "incoming" | "outgoing") ||
+            !((folder == mailbox && dest == format!("{mailbox}/read")) ||
+              (dest == mailbox && folder == format!("{mailbox}/read"))) {
+            return Err("Attachments can only follow a brief to Read or back.".into());
+        }
+        let refs = handoff::handoff_references(slug.clone(), folder.clone(), name.clone())?;
+        if names.iter().any(|file| !refs.contains(file)) {
+            return Err("The attachment list changed. Reopen the brief.".into());
+        }
+    }
+    names.push(name);
+    let mut moves = Vec::new();
+    for entry in names {
+        plain_filename(&entry)?;
+        let src = source.join(&entry);
+        let dst = target.join(&entry);
+        ensure_inside(&cfg, &src)?;
+        ensure_inside(&cfg, &dst)?;
+        if !src.symlink_metadata().map_err(|e| format!("{entry}: {e}"))?.is_file() {
+            return Err(format!("{entry} is not a regular file."));
+        }
+        if dst.symlink_metadata().is_ok() { return Err(format!("{entry} already exists in {dest}.")); }
+        moves.push((src, dst));
+    }
+    for (i, (src, dst)) in moves.iter().enumerate() {
+        if let Err(error) = std::fs::rename(src, dst) {
+            let mut message = format!("Move failed: {error}");
+            for (old, new) in moves[..i].iter().rev() {
+                if old.symlink_metadata().is_ok() || std::fs::rename(new, old).is_err() {
+                    message.push_str(&format!(" Check {}.", new.display()));
+                }
+            }
+            return Err(message);
+        }
+    }
     let dir = shared_dir(&cfg, &folder)?;
     if !dir.exists() { return Ok(Vec::new()); }
     let mut entries = list_dir(&dir)?;
@@ -727,6 +834,26 @@ fn checklist_skip(slug: String, milestone: Option<u32>) -> Result<ProjectState, 
 }
 
 #[tauri::command]
+fn add_milestone(slug: String, title: String) -> Result<ProjectState, String> {
+    use std::io::Write;
+    let cfg = find_config(&slug)?;
+    let title = title.trim();
+    if title.is_empty() || title.chars().any(char::is_control) {
+        return Err("Enter a milestone title.".into());
+    }
+    let root = Path::new(&cfg.project.root);
+    if !milestone_files(root).is_empty() { return Err("Milestones changed. Refresh and try again.".into()); }
+    let dir = checked_folder(&cfg, root, milestone_dir(root), true)?;
+    let n = cfg.checklist.as_ref().and_then(|c| c.milestones.as_ref()).map(|m| m.current).unwrap_or(1);
+    let path = dir.join(format!("M{n}.md"));
+    ensure_inside(&cfg, &path)?;
+    let mut file = std::fs::OpenOptions::new().create_new(true).write(true).open(&path).map_err(|e| e.to_string())?;
+    write!(file, "# M{n} — {title}\n\n## Scope\n\n## Acceptance\n\n- [ ] {title}\n").map_err(|e| e.to_string())?;
+    drop(file);
+    Ok(project_state(&cfg, None))
+}
+
+#[tauri::command]
 fn quick_capture(slug: String, text: String) -> Result<ProjectState, String> {
     let cfg = find_config(&slug)?;
     let clean = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -895,12 +1022,17 @@ fn notifications_poll(slug: String) -> Result<Vec<jobs::Notification>, String> {
     Ok(jobs::poll_notifications(&find_config(&slug)?))
 }
 #[tauri::command]
-fn notifications_mark_read() -> Vec<jobs::Notification> { jobs::mark_all_read() }
+fn notifications_dismiss(id: String) -> Result<Vec<jobs::Notification>, String> { jobs::dismiss_notification(&id) }
 
 #[tauri::command]
-fn add_project_folder(slug: String, name: String, folder: String, create: bool) -> Result<(), String> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = LOCK.lock().map_err(|_| "Restart AIDE to edit folders.")?;
+fn notifications_clear() -> Result<(), String> { jobs::clear_notifications() }
+
+#[tauri::command]
+fn notifications_mark_read() -> Vec<jobs::Notification> { jobs::mark_all_read() }
+
+static CONFIG_EDIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn editable_config(slug: &str) -> Result<(PathBuf, String, Config), String> {
     let dir = config_dir().canonicalize().map_err(|e| e.to_string())?;
     let mut matches = Vec::new();
     for entry in std::fs::read_dir(&dir).map_err(|e| e.to_string())? {
@@ -916,7 +1048,92 @@ fn add_project_folder(slug: String, name: String, folder: String, create: bool) 
         }
     }
     if matches.len() != 1 { return Err("Select a project with a unique configuration.".into()); }
-    let (path, raw, cfg) = matches.remove(0);
+    Ok(matches.remove(0))
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+enum JobDraft {
+    Action { name: String, command: Vec<String>, cwd: Option<String>, confirm: bool,
+             readonly: bool, detached: bool, timeout_minutes: Option<u64> },
+    Housekeeping { name: String, source: String, pattern: String, dest: String },
+}
+
+#[tauri::command]
+fn add_project_job(slug: String, draft: JobDraft) -> Result<(), String> {
+    let _guard = CONFIG_EDIT.lock().map_err(|_| "Restart AIDE to edit configuration.")?;
+    let (path, raw, cfg) = editable_config(&slug)?;
+    let name = match &draft {
+        JobDraft::Action { name, .. } | JobDraft::Housekeeping { name, .. } => name.trim().to_owned(),
+    };
+    if name.is_empty() || name.chars().any(char::is_control) {
+        return Err("Enter a job name.".into());
+    }
+    if cfg.actions.iter().any(|a| a.name.eq_ignore_ascii_case(&name))
+        || cfg.housekeeping.iter().any(|h| h.name.eq_ignore_ascii_case(&name))
+        || cfg.deploy.iter().any(|d| d.name.eq_ignore_ascii_case(&name)) {
+        return Err("Choose a unique job name for this project.".into());
+    }
+    let root = Path::new(&cfg.project.root);
+    let (section, fields) = match draft {
+        JobDraft::Action { command, cwd, confirm, readonly, detached, timeout_minutes, .. } => {
+            let program = command.first().ok_or("Enter a program.")?;
+            if program.trim().is_empty() || program != program.trim() || command.iter().any(|v| v.contains('\0')) {
+                return Err("Enter a program and separate arguments.".into());
+            }
+            if matches!(timeout_minutes, Some(0) | Some(1441..)) || (detached && timeout_minutes.is_some()) {
+                return Err("Use a timeout of 1–1440 minutes for a non-detached job.".into());
+            }
+            if let Some(dir) = &cwd {
+                let resolved = root.join(dir);
+                ensure_inside(&cfg, &resolved)?;
+                if !resolved.is_dir() { return Err("Working folder does not exist.".into()); }
+            }
+            let action = config::Action { name, command, cwd, confirm: Some(confirm), readonly, detached, timeout_minutes };
+            ("actions", toml::to_string(&action).map_err(|e| e.to_string())?)
+        }
+        JobDraft::Housekeeping { source, pattern, dest, .. } => {
+            if source.trim().is_empty() || dest.trim().is_empty() || pattern.trim().is_empty() {
+                return Err("Enter source, pattern and destination.".into());
+            }
+            plain_filename(&pattern)?;
+            let src = root.join(&source);
+            let dst = root.join(&dest);
+            ensure_inside(&cfg, &src)?;
+            ensure_inside(&cfg, &dst)?;
+            if !src.is_dir() || (dst.exists() && !dst.is_dir()) {
+                return Err("Choose an existing source folder and a valid destination folder.".into());
+            }
+            if src == dst || (dst.exists() && src.canonicalize().ok() == dst.canonicalize().ok()) {
+                return Err("Choose a different destination folder.".into());
+            }
+            let source_glob = Path::new(&source).join(pattern).to_string_lossy().into_owned();
+            let task = config::Housekeeping { name, kind: "move_glob".into(), source_glob, dest,
+                confirm: true, undo: true };
+            ("housekeeping", toml::to_string(&task).map_err(|e| e.to_string())?)
+        }
+    };
+    let updated = format!("{raw}\n\n[[{section}]]\n{fields}\n");
+    let (_, validation) = parse_and_validate(&updated)?;
+    if !validation.ok { return Err(validation.errors.join("\n")); }
+    if std::fs::read_to_string(&path).map_err(|e| e.to_string())? != raw {
+        return Err("Project configuration changed. Try again.".into());
+    }
+    for suffix in ["bak", "tmp"] {
+        let companion = path.with_extension(format!("toml.{suffix}"));
+        if let Ok(meta) = companion.symlink_metadata() {
+            if !meta.is_file() || suffix == "tmp" {
+                return Err(format!("Check {} before saving.", companion.display()));
+            }
+        }
+    }
+    write_with_backup(&path, &updated)
+}
+
+#[tauri::command]
+fn add_project_folder(slug: String, name: String, folder: String, create: bool) -> Result<(), String> {
+    let _guard = CONFIG_EDIT.lock().map_err(|_| "Restart AIDE to edit configuration.")?;
+    let (path, raw, cfg) = editable_config(&slug)?;
     let name = name.trim();
     let folder = folder.trim();
     if name.is_empty() || folder.is_empty() || name.chars().any(char::is_control) {
@@ -969,15 +1186,18 @@ fn add_project_folder(slug: String, name: String, folder: String, create: bool) 
 
 pub fn run() {
     tauri::Builder::default()
+        .on_window_event(handoff::window_event)
         .invoke_handler(tauri::generate_handler![
-            list_projects, setup_project_layout, get_project_state, checklist_done, checklist_skip, checklist_toggle, add_project_folder,
-            quick_capture, snippets_list, snippets_save, snippets_update, snippets_delete,
+            handoff::create_outgoing, handoff::attach_outgoing, handoff::handoff_references,
+            workspace::choose_workspace, workspace::workspace_plan, workspace::finish_workspace,
+            list_projects, project_ignore_rules, setup_project_layout, get_project_state, checklist_done, checklist_skip, checklist_toggle, add_project_folder, add_project_job,
+            add_milestone, quick_capture, snippets_list, snippets_save, snippets_update, snippets_delete,
             list_tab_files, preview_tab_file, list_shared, preview_shared_file,
             move_shared, move_tab_file, rename_file, save_file,
             file_contents, file_path, archive_file, restore_file,
             run_action, deploy_dry_run, deploy_run, list_jobs, job_log,
             run_housekeeping, undo_housekeeping,
-            notifications_list, notifications_poll, notifications_mark_read
+            notifications_list, notifications_poll, notifications_mark_read, notifications_clear, notifications_dismiss
         ])
         .run(tauri::generate_context!())
         .expect("error while running AIDE");

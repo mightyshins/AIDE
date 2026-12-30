@@ -64,6 +64,30 @@ In Shared, opening a file leaves it in place. Use Mark as read to acknowledge
 it, Approve to accept a version, or Archive to close it. Only Matty approves.
 Use a new filename for each revision. See INSTRUCTIONS.md for the workflow.
 
+### Suggested .gitignore for AIDE projects
+
+On startup AIDE checks configured Git roots for missing local workspace
+rules. Add appends the missing entries, creating .gitignore if needed.
+Skip leaves it untouched. AIDE remembers either choice locally per project.
+Already tracked files stay tracked. Keep INSTRUCTIONS.md public when it
+contains contributor guidance. Review these suggestions if you share tasks
+or assistant instructions with your team.
+
+```gitignore
+*.bak
+*.bak-*
+/AGENTS.md
+/TODO.md
+/context/
+/skills/
+/incoming/
+/outgoing/
+/drafts/
+/approved/
+/archive/
+/milestones/
+```
+
 Checklist items are ordinary markdown: `- [ ] todo`, `- [x] done`
 (`- []` also accepted). Done/Skip edit the file in place with a `.bak`
 backup and atomic write. Browse other milestones read-only from the

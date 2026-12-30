@@ -180,7 +180,7 @@ test("M7 settings parse: defaults, valid, garbage refused to defaults", () => {
 });
 test("M7 shortcuts: tabs/capture/done/skip/settings/refresh, typing guard", () => {
   assert.deepEqual(shortcutFor({ key: "1", ctrlKey: true }), { type: "tab", tab: "checklist" });
-  assert.deepEqual(shortcutFor({ key: "7", metaKey: true }), { type: "tab", tab: "settings" });
+  assert.deepEqual(shortcutFor({ key: "6", metaKey: true }), { type: "tab", tab: "settings" });
   assert.equal(shortcutFor({ key: "8", ctrlKey: true }), null);
   assert.deepEqual(shortcutFor({ key: "k", ctrlKey: true, typing: true }), { type: "focus-capture" });
   assert.deepEqual(shortcutFor({ key: "d", altKey: true }), { type: "done" });
@@ -191,7 +191,7 @@ test("M7 shortcuts: tabs/capture/done/skip/settings/refresh, typing guard", () =
   assert.deepEqual(shortcutFor({ key: "r", ctrlKey: true, altKey: true }), { type: "refresh" });
   assert.equal(shortcutFor({ key: "r", ctrlKey: true }), null); // plain Ctrl+R left alone
   assert.equal(shortcutFor({ key: "d" }), null);
-  assert.equal(UI_TABS.length, 7);
+  assert.equal(UI_TABS.length, 6);
   assert.ok(SHORTCUT_HELP.length >= 5 && SHORTCUT_HELP.every((h) => h.keys && h.does));
 });
 test("M7 empty/loading/toast copy", () => {

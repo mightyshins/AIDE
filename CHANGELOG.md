@@ -5,6 +5,50 @@ All notable changes to AIDE. Version in `package.json`,
 
 ## [Unreleased] — M7 polish
 
+- AIDE remembers the last selected project between sessions and falls back
+  to the first valid project if the saved selection is unavailable.
+
+- Shared now asks for approval in a dialog showing the filename and destination.
+
+- Add existing project reviews matching workspace files and folders. Keep
+  originals in place or rename them before creating fresh replacements.
+  New project accepts an empty folder or a new path.
+- Add milestones replaces the empty milestone picker. Each notification
+  has its own dismiss button.
+- Outgoing Markdown briefs support Attach file and SEE:[filename] references.
+  Mark as read offers to move referenced files alongside the brief.
+- Markdown Source highlights syntax. Render supports inline editing and
+  formatting. Both views share a draft and use the existing backup on save.
+
+- New project lets you browse or enter a folder, review the standard layout
+  and edit PROJECT.md before registration. The GitHub README stays separate.
+  Setup includes a copyable first-session prompt and preserves existing files.
+  New milestones live in context/milestones/ with legacy paths supported.
+
+- Settings now groups project tools beside appearance and keyboard shortcuts.
+  About keeps its full text on one background. Add folder shows guidance
+  for the selected create or link action.
+
+- Actions displays project commands beside session jobs and logs. Deployment
+  targets remain visible with Dry-run and Deploy. Narrow windows stack the panes.
+- Add action and Add housekeeping save validated entries to the selected
+  project TOML with a backup. Saving leaves the new job idle. Housekeeping
+  shows the move before saving and enables confirmation and Undo.
+
+- Shared uses a folder sidebar, alternating file rows and a side preview.
+  Drop files on the Outgoing list to copy them without replacing originals.
+  New handoff saves a Markdown file using the required title and body.
+  Optional attachments can be dropped or browsed and are copied alongside
+  the brief. Duplicate names require a new filename or cancellation.
+
+- Snippets keeps Checklist row striping on selection. AGENTS.md opens
+  directly from Settings. Ctrl+4 through Ctrl+6 select Shared, Actions and Settings.
+
+- Documented suggested .gitignore rules and added a one-time Add or Skip
+  prompt for configured Git projects missing local workspace rules.
+
+- Added Clear to Notifications to dismiss all read and unread entries and reset the badge.
+
 - Documented context/milestones/ for project plans and skills/ for reusable
   workflows. Both directories are local-only.
 - AIDE still reads skills/milestones/. Older projects still

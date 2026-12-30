@@ -122,7 +122,27 @@ fn save_notifications(list: &[Notification]) {
         }
     }
 }
+static NOTIFICATION_WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub fn dismiss_notification(id: &str) -> Result<Vec<Notification>, String> {
+    let _guard = NOTIFICATION_WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let mut list = load_notifications();
+    let Some(index) = list.iter().position(|n| n.id == id) else { return Ok(list) };
+    list.remove(index);
+    let text = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
+    crate::write_with_backup(&notifications_path(), &text)?;
+    Ok(list)
+}
+
+pub fn clear_notifications() -> Result<(), String> {
+    let _guard = NOTIFICATION_WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let path = notifications_path();
+    if !path.exists() { return Ok(()); }
+    crate::write_with_backup(&path, "[]")
+}
+
 pub fn push_notification(kind: &str, title: &str, body: &str) {
+    let _guard = NOTIFICATION_WRITES.lock().unwrap_or_else(|e| e.into_inner());
     let mut list = load_notifications();
     let id = format!("n{}-{}", epoch_secs(), COUNTER.fetch_add(1, Ordering::Relaxed));
     list.insert(0, Notification { id, kind: kind.into(), title: title.into(),
@@ -131,6 +151,7 @@ pub fn push_notification(kind: &str, title: &str, body: &str) {
     save_notifications(&list);
 }
 pub fn mark_all_read() -> Vec<Notification> {
+    let _guard = NOTIFICATION_WRITES.lock().unwrap_or_else(|e| e.into_inner());
     let mut list = load_notifications();
     for n in &mut list { n.read = true; }
     save_notifications(&list);
@@ -148,7 +169,7 @@ pub fn poll_notifications(cfg: &Config) -> Vec<Notification> {
     let mut snap: BTreeMap<String, String> = prev.clone().unwrap_or_default()
         .into_iter().filter(|(k, _)| !k.starts_with(&prefix)).collect();
     let mut labels: BTreeMap<String, String> = BTreeMap::new();
-    let mut scan = |label: &str, dir: PathBuf, snap: &mut BTreeMap<String, String>,
+    let scan = |label: &str, dir: PathBuf, snap: &mut BTreeMap<String, String>,
                     labels: &mut BTreeMap<String, String>| {
         if let Ok(rd) = std::fs::read_dir(&dir) {
             for e in rd.flatten() {

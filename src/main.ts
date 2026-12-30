@@ -1,3 +1,6 @@
+import { highlightMarkdown, markdownEditor, bindMarkdownEditor } from "./lib/markdownEditor";
+import { newWorkspace } from "./workspace";
+import { installDrops, newHandoff, receiveFiles } from "./handoff";
 import "./style.css";
 import { parseChecklist, applyDone, applySkip, applyCapture } from "./lib/checklist";
 import { searchSnippets, parseTags, removeSnippet, updateSnippet, type Snippet } from "./lib/snippets";
@@ -13,7 +16,7 @@ interface MilestoneInfo { n: number; label: string; current: boolean }
 interface TabInfo { name: string; kind: string; readonly: boolean; exists: boolean }
 interface ActionInfo { name: string; confirm: boolean; readonly: boolean; detached: boolean }
 interface DeployInfo { name: string; target: string }
-interface HousekeepingInfo { name: string; confirm: boolean; undo: boolean }
+interface HousekeepingInfo { source_glob?: string; dest?: string; name: string; confirm: boolean; undo: boolean }
 interface JobInfo { id: string; slug: string; label: string; status: string; log_name: string; started_label: string; detail: string }
 interface NotificationInfo { id: string; kind: string; title: string; body: string; read: boolean; created_label: string }
 interface ProjectState {
@@ -27,7 +30,7 @@ interface ProjectState {
 }
 interface FileEntry { name: string; is_dir: boolean; size: number }
 interface Preview { title: string; text: string; note: string; path: string; editable: boolean; image?: string | null }
-type UiTab = "checklist" | "files" | "snippets" | "agents" | "shared" | "actions" | "settings";
+type UiTab = "checklist" | "files" | "snippets" | "shared" | "actions" | "settings";
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
@@ -80,6 +83,11 @@ let projects: ProjectInfo[] = [
   { slug: "frank", name: "FRANK", ok: true, warnings: [], errors: [] },
 ];
 let current = projects[0];
+const LAST_PROJECT_KEY = "aide.lastProject";
+function rememberProject() {
+  if (!current.ok) return;
+  try { localStorage.setItem(LAST_PROJECT_KEY, current.slug); } catch { /* Storage unavailable */ }
+}
 let viewing: number | null = null;
 let state: ProjectState = demoState(current.slug);
 let snippets: Snippet[] = demoSnippets;
@@ -172,8 +180,17 @@ let fileSubdir = "";            // relative subfolder inside fileTab
 let thumbs: Record<string,string> = {}; // contact-sheet data URLs by name
 let tabFiles: FileEntry[] = [];
 let sharedFolder: SharedFolder = "incoming";
+let sharedRequest = 0;
+let sharedLayout: PreviewLayout = "split";
+const activeLayout = () => uiTab === "shared" ? sharedLayout : previewLayout;
 let sharedFiles: FileEntry[] = [];
 let preview: Preview | null = null;
+const previewDrafts = new WeakMap<Preview, string>();
+function editorValue() {
+  return preview ? previewDrafts.get(preview) ?? (previewMode === "edit" ? app.querySelector<HTMLTextAreaElement>("#editor")?.value ?? null : null) : null;
+}
+function dirtyPreview() { return !!preview && hasUnsavedEdits("edit", editorValue(), preview.text); }
+function allowPreviewChange() { return !dirtyPreview() || window.confirm("Discard unsaved edits?"); }
 let previewCtx: { kind: "tab" | "shared" | "agents"; location: string; name: string } | null = null;
 let previewMode: "render" | "source" | "edit" = "source";
 // Modal overlay by default; split = list left / preview right. Remembered.
@@ -187,27 +204,66 @@ let expandedTask = "";
 let listNote = "";
 type Undo =
   | { type: "move-tab"; name: string; from: string; to: string }
-  | { type: "move-shared"; name: string; from: SharedFolder; to: SharedFolder }
+  | { type: "move-shared"; attachments?: string[]; name: string; from: SharedFolder; to: SharedFolder }
   | { type: "rename"; kind: "tab" | "shared"; location: string; from: string; to: string }
   | { type: "stored"; kind: "tab" | "shared"; location: string; name: string; bucket: string; stored: string };
 let lastUndo: { label: string; undo: Undo } | null = null;
 let jobs: JobInfo[] = [];
 let notifications: NotificationInfo[] = [];
 let bellOpen = false;
+let notificationRevision = 0;
 let dryRunDone: Record<string, boolean> = {};
 let hkUndo: Record<string, boolean> = {};
 let logView: { title: string; text: string } | null = null;
 let ctxMenu: { x: number; y: number; kind: "tab" | "shared"; name: string; size: number; isDir: boolean } | null = null;
+
+async function suggestIgnoreRules(projectList: ProjectInfo[]) {
+  if (!invokeFn) return;
+  for (const project of projectList) {
+    const key = "aide.ignore.v1." + project.slug;
+    try {
+      if (!project.ok || localStorage.getItem(key)) continue;
+      const rules = await invokeFn("project_ignore_rules", { slug: project.slug, add: false }) as string[];
+      if (!rules.length) continue;
+      const dialog = document.createElement("dialog");
+      dialog.style.cssText = "background:var(--row-a);color:var(--text);border:1px solid var(--muted);border-radius:8px;max-width:min(460px,90vw)";
+      dialog.innerHTML = `<form method="dialog"><h2>Keep AIDE files local in ${esc(project.name)}?</h2>
+        <p>Add these missing rules to .gitignore? Already tracked files stay tracked.</p>
+        <pre>${esc(rules.join("\n"))}</pre>
+        <button value="add">Add</button> <button value="skip">Skip</button></form>`;
+      document.body.append(dialog);
+      const answer = await new Promise<string>(resolve => {
+        dialog.onclose = () => resolve(dialog.returnValue);
+        dialog.showModal();
+      });
+      dialog.remove();
+      if (answer === "add") await invokeFn("project_ignore_rules", { slug: project.slug, add: true });
+      if (answer) localStorage.setItem(key, answer);
+    } catch (e) {
+      setToast(`${project.name}: ${String(e)}`, "error");
+      render();
+    }
+  }
+}
 
 async function init() {
   try {
     const { invoke } = await import("@tauri-apps/api/core");
     invokeFn = invoke as any;
     const list = await invokeFn!("list_projects") as ProjectInfo[];
-    if (list.length) { projects = list; current = list[0]; }
+    if (list.length) {
+      projects = list;
+      let previous: string | null = null;
+      try { previous = localStorage.getItem(LAST_PROJECT_KEY); } catch { /* Storage unavailable */ }
+      current = list.find(p => p.ok && p.slug === previous) ?? list.find(p => p.ok) ?? list[0];
+    }
     snippets = await invokeFn!("snippets_list") as Snippet[];
     await refresh();
     await pollJobsNotifications();
+    void installDrops(() => uiTab === "shared" ? outgoingWorkspace() : null).catch(e => {
+      setToast(String(e), "error"); render();
+    });
+    await suggestIgnoreRules(list);
   } catch { render(); }
 }
 
@@ -246,19 +302,27 @@ async function loadTabFiles() {
 }
 
 async function loadShared() {
+  const request = ++sharedRequest;
+  const folder = sharedFolder;
+  const slug = current.slug;
   preview = null; previewCtx = null; listNote = "";
-  loading = loadingLabel(`shared/${sharedFolder}`); render();
+  sharedFiles = [];
+  loading = loadingLabel(folder); render();
   try {
-    sharedFiles = invokeFn
-      ? await invokeFn("list_shared", { slug: current.slug, folder: sharedFolder })
-      : demoShared[sharedFolder];
-  } catch (e) { sharedFiles = []; listNote = String(e); }
-  loading = "";
-  render();
+    const entries = invokeFn ? await invokeFn("list_shared", { slug, folder }) : demoShared[folder];
+    if (request !== sharedRequest || slug !== current.slug || uiTab !== "shared") return;
+    sharedFiles = entries;
+  } catch (e) { if (request === sharedRequest) listNote = String(e); }
+  if (request === sharedRequest) { loading = ""; render(); }
 }
-
 async function openTab(tab: UiTab) {
+  if (!allowPreviewChange()) return;
+  if (uiTab === "shared") { sharedRequest++; loading = ""; }
   uiTab = tab; preview = null; previewCtx = null;
+  if (tab === "shared") {
+    try { sharedLayout = localStorage.getItem(PREVIEW_LAYOUT_KEY + ".shared") === "modal" ? "modal" : "split"; }
+    catch { sharedLayout = "split"; }
+  }
   if (tab === "files") return loadTabFiles();
   if (tab === "shared") return loadShared();
   render();
@@ -298,20 +362,31 @@ async function copyText(text: string) {
 
 async function showPreview(kind: "tab" | "shared", name: string) {
   const location = kind === "tab" ? fileTab : sharedFolder;
+  if (kind === "shared") {
+    if (preview && dirtyPreview()
+        && !window.confirm("Discard unsaved edits?")) return;
+    preview = null;
+  }
   previewCtx = { kind, location, name };
+  const requestCtx = previewCtx;
   previewMode = isMarkdownName(name) ? "render" : "source";
   loading = loadingLabel(name); render();
   try {
-    preview = invokeFn
+    const result: Preview = invokeFn
       ? await invokeFn(kind === "tab" ? "preview_tab_file" : "preview_shared_file",
           kind === "tab" ? { slug: current.slug, tab: fileTab, name, subdir: fileSubdir }
                          : { slug: current.slug, folder: sharedFolder, name })
       : { title: name, text: demoText[name] ?? "", path: `demo://${location}/${name}`,
           editable: isTextName(name), image: null,
           note: demoText[name] ? "" : "Binary file — no text preview." };
-  } catch (e) { preview = { title: name, text: "", note: String(e), path: "", editable: false }; }
+    if (previewCtx !== requestCtx) return;
+    preview = result;
+  } catch (e) {
+    if (previewCtx !== requestCtx) return;
+    preview = { title: name, text: "", note: String(e), path: "", editable: false };
+  }
   loading = "";
-  previewJustOpened = true;
+  previewJustOpened = kind !== "shared" || activeLayout() === "modal";
   render();
 }
 
@@ -327,19 +402,25 @@ function showAgentsPreview() {
 function closePreview(confirmUnsaved = true) {
   if (fileModal && uiTab === "files") {
     fileModal = false;
-    if (previewMode === "edit") paneHidden = false;
+    if (previewMode === "edit" || dirtyPreview()) paneHidden = false;
     render();
     return;
   }
   if (!preview) return;
-  const editorText = document.querySelector<HTMLTextAreaElement>("#editor")?.value ?? null;
-  if (confirmUnsaved && hasUnsavedEdits(previewMode, editorText, preview.text)
+
+  if (confirmUnsaved && dirtyPreview()
       && !window.confirm("Discard unsaved edits?")) return;
   preview = null; previewCtx = null; previewMode = "source";
   render();
 }
 
 function setPreviewLayout(layout: PreviewLayout) {
+  if (uiTab === "shared") {
+    sharedLayout = layout;
+    try { localStorage.setItem(PREVIEW_LAYOUT_KEY + ".shared", layout); } catch { /* private mode */ }
+    previewJustOpened = layout === "modal";
+    render(); return;
+  }
   previewLayout = layout;
   try { localStorage.setItem(PREVIEW_LAYOUT_KEY, layout); } catch { /* private mode */ }
   render();
@@ -359,17 +440,64 @@ function demoMove(kind: "tab" | "shared", from: string, to: string, name: string
   dst.push(src.splice(i, 1)[0]);
 }
 
-async function moveShared(name: string, dest: SharedFolder, confirm = true, record = true) {
+function askMoveAttachments(files: string[]) {
+  const dialog = document.createElement("dialog");
+  dialog.className = "handoff";
+  dialog.innerHTML = `<form method="dialog"><h2>Move attachments to Read too?</h2>
+    <ul class="rows">${files.map(f => `<li>${esc(f)}</li>`).join("")}</ul>
+    <div class="handoffFoot"><button value="cancel">Cancel</button><button value="brief">Brief only</button>
+    <button value="all" class="mini on">Move together</button></div></form>`;
+  document.body.append(dialog);
+  dialog.showModal();
+  return new Promise<string>(resolve => {
+    dialog.onclose = () => { resolve(dialog.returnValue === "cancel" ? "" : dialog.returnValue); dialog.remove(); };
+  });
+}
+
+async function moveShared(name: string, dest: SharedFolder, confirm = true, record = true, attachments: string[] = []) {
+  if (preview && dirtyPreview()) {
+    setToast("Save or cancel editing before moving a file.", "error"); render(); return;
+  }
   if (record && !sharedMoveTargets(sharedFolder).includes(dest)) {
     setToast("Choose a valid destination for this folder.", "error"); render(); return;
   }
-  if (confirm && !window.confirm(`${moveLabel(dest)}: ${name}\n${sharedFolder} → ${dest}?${dest === "approved" ? "\nOnly Matty can approve this version." : ""}`)) return;
+  if (confirm && dest === "approved") {
+    const slug = current.slug, folder = sharedFolder;
+    const dialog = document.createElement("dialog");
+    dialog.className = "handoff";
+    dialog.setAttribute("aria-labelledby", "approvalHeading");
+    dialog.innerHTML = `<form method="dialog"><h2 id="approvalHeading">Confirm approval</h2>
+      <p>Approve <strong>${esc(name)}</strong> and move it to Approved?</p>
+      <div class="handoffFoot"><button value="cancel" autofocus>Cancel</button>
+        <button value="approve" class="mini on">Approve</button></div></form>`;
+    document.body.append(dialog);
+    const approved = await new Promise<boolean>(resolve => {
+      dialog.onclose = () => { resolve(dialog.returnValue === "approve"); dialog.remove(); };
+      dialog.showModal();
+    });
+    if (!approved || current.slug !== slug || sharedFolder !== folder) return;
+  } else if (confirm && !window.confirm(`${moveLabel(dest)}: ${name}\n${sharedFolder} → ${dest}?`)) return;
   const from = sharedFolder;
   try {
-    if (invokeFn) sharedFiles = await invokeFn("move_shared", { slug: current.slug, folder: from, name, dest });
+    if (invokeFn) {
+      const slug = current.slug;
+      if (record && isMarkdownName(name) && dest === from + "/read") {
+        const refs = await invokeFn("handoff_references", { slug, folder: from, name }) as string[];
+        if (current.slug !== slug || sharedFolder !== from) return;
+        if (refs.length) {
+          const choice = await askMoveAttachments(refs);
+          if (!choice || current.slug !== slug || sharedFolder !== from) return;
+          if (choice === "all") attachments = refs;
+        }
+      }
+      const entries = await invokeFn("move_shared", { slug, folder: from, name, dest, attachments });
+      if (slug !== current.slug || from !== sharedFolder) return;
+      sharedFiles = entries;
+    }
     else { demoMove("shared", from, dest, name); sharedFiles = demoShared[from]; }
     preview = null; previewCtx = null;
-    if (record) lastUndo = { label: `Moved ${name} → ${dest}.`, undo: { type: "move-shared", name, from, to: dest } };
+    loading = "";
+    if (record) lastUndo = { label: `Moved ${name} → ${dest}.`, undo: { type: "move-shared", name, from, to: dest, attachments } };
     setToast(`Moved ${name} → ${dest}.`, "success");
   } catch (e) { setToast(String(e), "error"); }
   render();
@@ -438,7 +566,7 @@ async function executeUndo() {
   if (!lastUndo) return;
   const u = lastUndo.undo; lastUndo = null;
   try {
-    if (u.type === "move-shared") { sharedFolder = u.to; await moveShared(u.name, u.from, false, false); sharedFolder = u.from; await loadShared(); }
+    if (u.type === "move-shared") { sharedFolder = u.to; await moveShared(u.name, u.from, false, false, u.attachments); sharedFolder = u.from; await loadShared(); }
     else if (u.type === "move-tab") { fileTab = u.to; await moveTabFile(u.name, u.from, false, false); fileTab = u.from; await loadTabFiles(); }
     else if (u.type === "rename") {
       if (u.kind === "tab") fileTab = u.location; else sharedFolder = u.location as SharedFolder;
@@ -480,14 +608,15 @@ async function copyPath(kind: "tab" | "shared", name: string) {
 }
 
 function fileRows(files: FileEntry[], kind: "tab" | "shared"): string {
+  if (kind === "shared" && !files.length && sharedFolder === "outgoing") return `<ul class="rows"><li class="emptyState">No files yet. Drop files here or choose + New.</li></ul>`;
   if (!files.length) return `<ul class="rows"><li class="emptyState">${esc(emptyState(kind === "shared" ? `shared-${sharedFolder}` : "files"))}</li></ul>`;
   return `<ul class="rows">${files.map((f) => `
-    <li tabindex="0" class="fileRow${previewCtx?.kind === kind && previewCtx.name === f.name ? " selected" : ""}" ${!f.is_dir && !(kind === "tab" && fileSubdir) ? `draggable="true" data-drag="${esc(f.name)}" data-drag-kind="${kind}"` : ""}
+    <li tabindex="0" class="fileRow${previewCtx?.kind === kind && previewCtx.name === f.name ? " selected" : ""}" ${!f.is_dir ? `draggable="true" data-drag="${esc(f.name)}" data-drag-kind="${kind}"` : ""}
         data-ctx-kind="${kind}" data-ctx-name="${esc(f.name)}" data-ctx-size="${f.size}" data-ctx-dir="${f.is_dir}">
       ${kind === "tab" && thumbs[f.name] ? `<img class="thumb" src="${thumbs[f.name]}" alt="" />` : ""}
       <button class="linkBtn" ${f.is_dir && kind === "tab" ? `data-open-dir="${esc(f.name)}"` : `data-preview-kind="${kind}" data-preview-name="${esc(f.name)}"`}>${kind === "tab" ? "" : f.is_dir ? "▸ " : "· "}${esc(f.name)}</button>
       <span class="muted">${f.is_dir ? "folder" : formatSize(f.size)}</span>
-      ${kind === "shared" && !f.is_dir
+      ${kind === "shared" && activeLayout() === "modal" && !f.is_dir
         ? sharedMoveTargets(sharedFolder).map((d) =>
             `<button class="mini" data-move-name="${esc(f.name)}" data-move-dest="${d}" title="Move to ${d}">${moveLabel(d)}</button>`).join("")
         : ""}
@@ -496,33 +625,40 @@ function fileRows(files: FileEntry[], kind: "tab" | "shared"): string {
 
 function layoutToggleHtml(): string {
   const btn = (l: PreviewLayout, label: string) =>
-    `<button class="mini ${previewLayout === l ? "on" : ""}" data-layout="${l}" aria-pressed="${previewLayout === l}">${label}</button>`;
+    `<button class="mini ${activeLayout() === l ? "on" : ""}" data-layout="${l}" aria-pressed="${activeLayout() === l}">${label}</button>`;
   return `<span class="layoutToggle" role="group" aria-label="Preview layout">${btn("modal", "Modal")}${btn("split", "Split")}</span>`;
 }
 
 function previewInnerHtml(): string {
   if (!preview || !previewCtx) return "";
   const md = isMarkdownName(previewCtx.name);
+  const draftText = previewDrafts.get(preview) ?? preview.text;
+  const editableMd = md && preview.editable && !preview.note && !preview.image;
   const modeBtn = (m: typeof previewMode, label: string) =>
     `<button class="mini ${previewMode === m ? "on" : ""}" data-pmode="${m}">${label}</button>`;
   const body = preview.image
     ? `<div class="imgWrap"><img class="previewImg" src="${preview.image}" alt="${esc(preview.title)}" /></div>`
+    : editableMd
+    ? `${markdownEditor(draftText, previewMode === "render")}
+       <div class="chips"><button id="saveBtn">Save (backup first)</button><span class="muted" id="draftState">${draftText !== preview.text ? "Unsaved changes" : ""}</span></div>`
     : previewMode === "edit"
     ? `<textarea id="editor" class="editor" rows="16">${esc(preview.text)}</textarea>
        <div class="chips"><button id="saveBtn">Save (backup first)</button></div>`
     : previewMode === "render" && md
       ? `<div class="md">${renderMarkdown(preview.text)}</div>`
+      : md ? `<pre class="syntaxMd">${highlightMarkdown(preview.text)}</pre>`
       : preview.text ? `<pre>${esc(preview.text)}</pre>` : "";
   return `<div class="previewHead">
       <div><div class="label">${esc(preview.title)}</div>
       ${preview.path ? `<div class="muted previewPath">${esc(preview.path)}</div>` : ""}</div>
       <div class="chips previewBtns">
         ${preview.image ? "" : `${md ? modeBtn("render", "Render") : ""}${modeBtn("source", "Source")}`}
+        ${md && preview.editable && previewCtx.kind === "shared" && previewCtx.location === "outgoing" && !preview.note ? `<button class="mini" id="attachOutgoing">Attach file</button><input type="file" hidden multiple id="chooseAttachment" />` : ""}
         ${previewCtx.kind === "shared" && previewCtx.location === sharedFolder && !preview.note ? sharedMoveTargets(sharedFolder).map(d =>
           `<button class="mini" data-move-name="${esc(previewCtx!.name)}" data-move-dest="${d}">${moveLabel(d)}</button>`).join("") : ""}
-        ${preview.editable ? modeBtn("edit", "Edit") : ""}
+        ${preview.editable && !editableMd ? modeBtn("edit", "Edit") : ""}
         ${preview.text ? `<button class="mini" id="copyAllBtn">Copy all</button>` : ""}
-        ${uiTab === "files" ? "" : layoutToggleHtml()}
+        ${uiTab === "files" || uiTab === "settings" ? "" : layoutToggleHtml()}
         <button class="mini" id="closePreviewBtn" title="Close (Esc)">Close ✕</button>
       </div>
     </div>
@@ -531,13 +667,13 @@ function previewInnerHtml(): string {
 
 /** Split mode: preview pane beside the list. Modal mode: nothing inline. */
 function splitPreviewHtml(): string {
-  if (!preview || (uiTab !== "files" && previewLayout !== "split")) return "";
+  if (!preview || (uiTab !== "files" && activeLayout() !== "split")) return "";
   return `<aside class="preview previewPane" aria-label="Preview">${previewInnerHtml()}</aside>`;
 }
 
 /** Modal mode: overlay dialog, backdrop/Esc/Close dismiss. */
 function modalPreviewHtml(): string {
-  if (!preview || !(uiTab === "files" ? fileModal : previewLayout === "modal")) return "";
+  if (!preview || !(uiTab === "files" ? fileModal : uiTab === "settings" || activeLayout() === "modal")) return "";
   return `<div class="modalBackdrop" id="modalBackdrop">
     <div class="modalCard preview" role="dialog" aria-modal="true" aria-label="${esc(preview.title)}">
       ${previewInnerHtml()}
@@ -554,7 +690,7 @@ function listWithPreviewHtml(listHtml: string): string {
       ${visible ? splitPreviewHtml() || `<aside class="preview previewPane"><h2>Preview</h2><p class="muted">Select a file to preview it here.</p></aside>` : ""}
     </div>`;
   }
-  if (!preview || previewLayout !== "split") return listHtml;
+  if (!preview || activeLayout() !== "split") return listHtml;
   return `<div class="splitWrap"><div class="splitList">${listHtml}</div>${splitPreviewHtml()}</div>`;
 }
 
@@ -589,6 +725,73 @@ function ctxMenuHtml(): string {
   </div>`;
 }
 
+function sharedLabel(folder: SharedFolder) {
+  return folder === "incoming/read" ? "Incoming · Read" : folder === "outgoing/read" ? "Outgoing · Read"
+    : folder[0].toUpperCase() + folder.slice(1);
+}
+
+function sharedWorkspace() {
+  const outgoing = sharedFolder === "outgoing";
+  return `<div class="fileWorkspace sharedWorkspace">
+    <nav class="folderRail" aria-label="Shared folders"><div class="chips">
+      ${SHARED_FOLDERS.map(folder => `<button class="chip ${folder === sharedFolder ? "on" : ""}"
+        data-shared="${folder}" aria-pressed="${folder === sharedFolder}"
+        ${sharedMoveTargets(sharedFolder).includes(folder) ? `data-drop="${folder}"` : ""}>${esc(sharedLabel(folder))}</button>`).join("")}
+    </div></nav>
+    <div class="sharedCenter">
+      <section class="mailList" ${outgoing ? 'id="outgoingList"' : ""}>
+        <div class="fileHeading"><h2>${esc(sharedLabel(sharedFolder))}</h2>
+          ${outgoing ? '<button id="newHandoff">+ New</button>' : ""}</div>
+        ${outgoing ? '<div class="dropHint">Drop files here to copy to Outgoing</div>' : ""}
+        ${listNote ? `<p class="status">${esc(listNote)}</p>` : ""}
+        <div class="mailRows" data-folder="${sharedFolder}">${fileRows(sharedFiles, "shared")}</div>
+        <div class="muted mailPath">${esc(state.shared_root ?? "Project root")}</div>
+      </section>
+      ${activeLayout() === "split" ? splitPreviewHtml() || '<aside class="preview previewPane"><h2>Preview</h2><p class="muted">Select a file to preview it here.</p></aside>' : ""}
+    </div>
+  </div>`;
+}
+
+function outgoingWorkspace() {
+  const slug = current.slug;
+  const outgoing = uiTab === "shared" && sharedFolder === "outgoing";
+  return {
+    slug, outgoing,
+    async names() {
+      if (!invokeFn) return demoShared.outgoing.map(f => f.name);
+      const files = await invokeFn("list_shared", { slug, folder: "outgoing" }) as FileEntry[];
+      return files.map(f => f.name);
+    },
+    async save(brief: object | null, attachments: object[]) {
+      if (!invokeFn) throw new Error("Open AIDE desktop to save files.");
+      await invokeFn("create_outgoing", { slug, brief, attachments });
+      if (current.slug === slug && uiTab === "shared" && sharedFolder === "outgoing") {
+        const entries = await invokeFn("list_shared", { slug, folder: "outgoing" }).catch(() => null);
+        if (entries && current.slug === slug && uiTab === "shared" && sharedFolder === "outgoing") sharedFiles = entries;
+      }
+    },
+    message(message: string, failed: boolean) {
+      setToast(message, failed ? "error" : "success"); render();
+    }
+  };
+}
+
+function wireOutgoing() {
+  const add = app.querySelector<HTMLButtonElement>("#newHandoff");
+  if (add) add.onclick = () => newHandoff(outgoingWorkspace());
+  const list = app.querySelector<HTMLElement>("#outgoingList");
+  if (!list) return;
+  list.ondragover = e => { e.preventDefault(); list.classList.add("receiving"); };
+  list.ondragleave = e => {
+    if (!list.contains(e.relatedTarget as Node | null)) list.classList.remove("receiving");
+  };
+  list.ondrop = e => {
+    e.preventDefault();
+    list.classList.remove("receiving");
+    const files = Array.from(e.dataTransfer?.files ?? [], file => ({ file, name: file.name }));
+    if (files.length) void receiveFiles(outgoingWorkspace(), files);
+  };
+}
 function panelHtml(keep: { search: string }): string {
   switch (uiTab) {
     case "checklist": return `
@@ -610,52 +813,62 @@ function panelHtml(keep: { search: string }): string {
       ${listWithPreviewHtml(`<div class="fileColumns"><strong>Name</strong><strong>Size</strong></div>${contactSheetHtml()}${fileRows(tabFiles, "tab")}`)}
       <p class="status">Drag to a folder or right-click for file actions.</p></section></div>`;
     case "snippets": return snippetWorkspace();
-    case "agents": return state.agents_exists
-      ? `<div class="chips"><button id="openAgentsBtn">Open AGENTS.md</button>${layoutToggleHtml()}</div>
-         ${listWithPreviewHtml(`<ul class="rows"><li tabindex="0" class="fileRow${previewCtx?.kind === "agents" ? " selected" : ""}">
-           <button class="linkBtn" id="openAgentsRow">· AGENTS.md</button><span class="muted">assistant scope</span></li></ul>`)}`
-      : `<p class="status emptyState">${esc(emptyState("agents"))}</p>`;
     case "actions": return `
-      <h2>Actions</h2>
-      <ul class="rows">${state.actions.map((a) => `<li tabindex="0" class="fileRow">
-        <span class="linkBtn">${esc(a.name)} <span class="muted">${a.readonly ? "read-only" : ""}${a.detached ? " detached" : ""}${a.confirm ? " confirm" : ""}</span></span>
-        <button class="mini" data-run-action="${esc(a.name)}" data-confirm="${a.confirm}">Run</button></li>`).join("")
-        || `<li class="emptyState">${esc(emptyState("actions"))}</li>`}</ul>
-      <h2>Deploy</h2>
-      <ul class="rows">${state.deploys.map((d) => `<li tabindex="0" class="fileRow">
-        <span class="linkBtn">${esc(d.name)} <span class="muted">${esc(d.target)} · newer-only</span></span>
-        <button class="mini" data-deploy-dry="${esc(d.name)}">Dry-run</button>
-        <button class="mini" data-deploy-run="${esc(d.name)}" ${deployReady(dryRunDone, d.name) ? "" : "disabled title=\"Dry-run first\""}>Deploy</button></li>`).join("")
-        || `<li class="emptyState">${esc(emptyState("deploy"))}</li>`}</ul>
-      <p class="status">Dry-run first (ssh listing, nothing sent), then Deploy sends only newer files via scp + config ssh key. No passwords, ever.</p>
-      <h2>Housekeeping</h2>
-      <ul class="rows">${state.housekeeping.map((h) => `<li tabindex="0" class="fileRow">
-        <span class="linkBtn">${esc(h.name)}</span>
-        <button class="mini" data-hk-run="${esc(h.name)}" data-confirm="${h.confirm}">Run</button>
-        ${h.undo && hkUndo[h.name] ? `<button class="mini" data-hk-undo="${esc(h.name)}">Undo</button>` : ""}</li>`).join("")
-        || `<li class="emptyState">${esc(emptyState("housekeeping"))}</li>`}</ul>
-      <h2>Jobs</h2>
-      <ul class="rows">${jobs.map((j) => `<li tabindex="0" class="fileRow">
-        <span class="linkBtn">${esc(j.label)} <span class="muted">${esc(j.status)}${j.detail ? ` · ${esc(j.detail)}` : ""} · ${esc(j.started_label)}</span></span>
-        <button class="mini" data-job-log="${j.id}">Log</button></li>`).join("")
-        || `<li class="emptyState">${esc(emptyState("jobs"))}</li>`}</ul>
-      ${logView ? `<div class="preview"><div class="previewHead"><div class="label">${esc(logView.title)}</div>
-        <button class="mini" id="closeLogBtn">Close \u2715</button></div><pre>${esc(logView.text)}</pre></div>` : ""}`;
+      <div class="actionWorkspace">
+        <section class="commandColumn" aria-label="Project commands">
+          <div class="actionHeading"><h2>Actions</h2><button id="addAction">+ Add action</button></div>
+          ${state.actions.length ? `<ul class="rows">${state.actions.map(a => `<li class="fileRow">
+            <div><strong>${esc(a.name)}</strong><span class="muted">${[
+              a.readonly && "Read-only", a.detached && "Detached", a.confirm && "Confirmation required"
+            ].filter(Boolean).join(" · ")}</span></div>
+            <button class="mini" data-run-action="${esc(a.name)}" data-confirm="${a.confirm}">Run</button>
+          </li>`).join("")}</ul>` : `<p class="muted">No actions configured for ${esc(current.name)}.</p>`}
+          ${state.deploys.length ? `<h2>Deploy</h2>
+            <ul class="rows">${state.deploys.map(d => `<li class="fileRow">
+              <div><strong>${esc(d.name)}</strong><span class="muted">${esc(d.target)}</span></div>
+              <button class="mini" data-deploy-dry="${esc(d.name)}">Dry-run</button>
+              <button class="mini" data-deploy-run="${esc(d.name)}" ${deployReady(dryRunDone, d.name) ? "" : "disabled title=\"Dry-run first\""}>Deploy</button>
+            </li>`).join("")}</ul>
+            <p class="muted">Dry-run lists changes without sending files. Confirm to send only newer files using the configured SSH key.</p>` : ""}
+          <div class="actionHeading"><h2>Housekeeping</h2><button id="addHousekeeping">+ Add housekeeping</button></div>
+          ${state.housekeeping.length ? `<ul class="rows">${state.housekeeping.map(h => `<li class="fileRow">
+            <div><strong>${esc(h.name)}</strong><span class="muted">${h.source_glob && h.dest ? esc(h.source_glob + " → " + h.dest) : ""}</span></div>
+            <button class="mini" data-hk-run="${esc(h.name)}" data-confirm="${h.confirm}">Run</button>
+            ${h.undo && hkUndo[h.name] ? `<button class="mini" data-hk-undo="${esc(h.name)}">Undo</button>` : ""}
+          </li>`).join("")}</ul>` : '<p class="muted">No housekeeping configured.</p>'}
+        </section>
+        <section class="jobColumn">
+          <h2>Jobs this session</h2>
+          ${jobs.length ? `<ul class="rows">${jobs.map(j => `<li class="fileRow">
+            <div><strong>${esc(j.label)}</strong><span class="muted">${esc(j.status)} · ${esc(j.started_label)}${j.detail ? " · " + esc(j.detail) : ""}</span></div>
+            <button class="mini" data-job-log="${esc(j.id)}">Log</button>
+          </li>`).join("")}</ul>` : '<p class="muted">No jobs yet.</p>'}
+          ${logView ? `<div class="preview"><div class="previewHead"><strong>${esc(logView.title)}</strong>
+            <button class="mini" id="closeLogBtn">Close ✕</button></div><pre>${esc(logView.text)}</pre></div>` : ""}
+        </section>
+      </div>`;
     case "settings": return `
-      <h2>Settings</h2>
+      <div class="settingsOverview">
+      <section class="settingsProject">
+      <h2>Project · ${esc(current.name)}</h2>
+      <div class="chips"><button id="openAgentsBtn" ${state.agents_exists ? "" : "disabled"}>AGENTS.md</button>
+        <span class="muted">${state.agents_exists ? esc(current.name) + " · Assistant instructions" : esc(emptyState("agents"))}</span></div>
       <div class="chips"><button id="setupLayout" ${invokeFn ? "" : "disabled"}>Set up project folders</button><span class="muted">Create missing standard folders and starter files. Existing files are preserved.</span></div>
-      <h2>Project folders · ${esc(current.name)}</h2>
+      <h2>Project folders</h2>
       <ul class="rows">
         ${state.tabs.map(tab => `<li>${esc(tab.name)}</li>`).join("")}
-        <li><form id="projectFolder">
+      </ul>
+      <h2>Add folder</h2>
+      <form id="projectFolder">
           <label>Folder action<select name="mode"><option value="create">Create subfolder</option><option value="link">Link existing folder</option></select></label>
-          <label>Folder<input name="folder" required placeholder="drafts" /></label>
+          <label>Folder<input name="folder" aria-describedby="folderHint" required placeholder="drafts" /></label>
           <label>Files tab name<input name="tabName" required placeholder="Drafts" /></label>
           <button type="submit" ${invokeFn ? "" : "disabled"}>Add folder</button>
-          <p class="muted">Create one folder under the project root. To link a folder, enter a relative path or an allowed absolute path.</p>
+          <p id="folderHint" class="muted" aria-live="polite">Create one subfolder under the project root. Enter a name without path separators.</p>
           <output role="status"></output>
-        </form></li>
-      </ul>
+      </form>
+      </section>
+      <section class="settingsApp">
       <h2>Appearance</h2>
       <ul class="rows">
         <li tabindex="0" class="fileRow"><span class="linkBtn">Theme <span class="muted">system follows Windows</span></span>
@@ -664,25 +877,20 @@ function panelHtml(keep: { search: string }): string {
         <li tabindex="0" class="fileRow"><span class="linkBtn">Density <span class="muted">row height</span></span>
           ${(["comfortable", "compact"] as const).map((d) =>
             `<button class="mini ${settings.density === d ? "on" : ""}" data-density="${d}" aria-pressed="${settings.density === d}">${d}</button>`).join("")}</li>
-        <li tabindex="0" class="fileRow"><span class="linkBtn">Shared and AGENTS preview layout</span>${layoutToggleHtml()}</li>
+        <li tabindex="0" class="fileRow"><span class="linkBtn">Shared preview layout</span>${layoutToggleHtml()}</li>
       </ul>
       <h2>Keyboard shortcuts</h2>
-      <ul class="rows">${SHORTCUT_HELP.map((h) => `<li tabindex="0" class="fileRow">
+      <ul class="rows keyGuide">${SHORTCUT_HELP.map((h) => `<li tabindex="0" class="fileRow">
         <span class="linkBtn"><kbd>${esc(h.keys)}</kbd></span><span class="muted">${esc(h.does)}</span></li>`).join("")}</ul>
       <h2>About</h2>
-      <ul class="rows">
+      <ul class="rows aboutPanel">
         <li tabindex="0"><strong>AIDE</strong> <span class="muted">v${APP_VERSION} · Adaptive Intelligence for Daily Efficiency in workspace</span></li>
-        <li tabindex="0" class="muted">Local-first project hub. Standard folder: TODO.md (state) · AGENTS.md (assistant scope) · milestones/M{n}.md. No accounts, no telemetry; config is code-adjacent — only load configs you trust.</li>
+        <li tabindex="0" class="muted">Local-first project hub. Standard folder: TODO.md (state) · AGENTS.md (assistant scope) · context/milestones/M{n}.md. No accounts, no telemetry; config is code-adjacent — only load configs you trust.</li>
         <li tabindex="0" class="muted">Project: ${esc(state.name)} (${esc(state.slug)}) · ${invokeFn ? "Tauri (real files)" : "browser demo data"}</li>
-      </ul>`;
-    case "shared": return `
-      <div class="chips">${SHARED_FOLDERS.map((f) =>
-        `<button class="chip ${f === sharedFolder ? "on" : ""}" data-shared="${f}" ${sharedMoveTargets(sharedFolder).includes(f) ? `data-drop="${f}"` : ""}>${f === "incoming/read" ? "Incoming · Read" : f === "outgoing/read" ? "Outgoing · Read" : f[0].toUpperCase() + f.slice(1)}</button>`).join("")}
-        <span class="muted">${esc(state.shared_root ?? "Project root")}</span></div>
-      ${listNote ? `<p class="status">${esc(listNote)}</p>` : ""}
-      <div class="fileHeading"><h2>${esc(sharedFolder)}</h2></div>
-      ${listWithPreviewHtml(fileRows(sharedFiles, "shared"))}
-      <p class="status">Opening keeps files in place. Mark as read keeps them in the same mailbox. Only Matty approves.</p>`;
+      </ul>
+      </section>
+      </div>`;
+    case "shared": return sharedWorkspace();
   }
 }
 
@@ -691,13 +899,100 @@ function localStamp(): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
 }
 
+function openJobForm(kind: "action" | "housekeeping") {
+  if (!invokeFn) {
+    setToast("Open AIDE desktop to save project configuration.", "error"); render(); return;
+  }
+  const invoke = invokeFn;
+  const slug = current.slug;
+  const housekeeping = kind === "housekeeping";
+  const dialog = document.createElement("dialog");
+  dialog.className = "handoff jobForm";
+  dialog.setAttribute("aria-labelledby", "jobFormTitle");
+  dialog.innerHTML = `<form>
+    <h2 id="jobFormTitle">${housekeeping ? "Add housekeeping" : "Add action"}</h2>
+    <span class="muted">Project · ${esc(current.name)}</span>
+    <label>Name<input name="name" required autofocus placeholder="${housekeeping ? "Archive Markdown drafts" : "Git status"}" /></label>
+    ${housekeeping ? `
+      <label>Source folder<input name="source" required placeholder="drafts" /></label>
+      <label>Filename pattern<input name="pattern" required placeholder="*.md" /></label>
+      <label>Destination folder<input name="dest" required placeholder="archive" /></label>
+      <p class="jobSummary" aria-live="polite"></p>
+      <span class="muted">Confirmation and Undo are enabled. Existing files are never replaced.</span>` : `
+      <label>Program<input name="program" required placeholder="git" /></label>
+      <label>Arguments · one per line<textarea name="args" rows="3" placeholder="status&#10;--short"></textarea></label>
+      <label>Working folder (optional)<input name="cwd" placeholder="Project root" /></label>
+      <label class="jobCheck"><input type="checkbox" name="confirm" checked />Confirm before running</label>
+      <label class="jobCheck"><input type="checkbox" name="readonly" />Label as read-only</label>
+      <label class="jobCheck"><input type="checkbox" name="detached" />Launch without waiting for exit</label>
+      <label>Timeout in minutes (optional)<input type="number" name="minutes" min="1" max="1440" /></label>
+      <p class="jobSummary"></p>`}
+    <span class="muted">Saving updates the project TOML and creates a backup. Run starts the job separately.</span>
+    <output role="alert"></output>
+    <div class="handoffFoot"><button type="button" id="cancelJob">Cancel</button>
+      <button class="mini on" type="submit">${housekeeping ? "Save housekeeping" : "Save action"}</button></div>
+  </form>`;
+  document.body.append(dialog);
+  const form = dialog.querySelector("form")!;
+  const error = form.querySelector("output")!;
+  const summary = form.querySelector(".jobSummary")!;
+  const input = (key: string) => form.elements.namedItem(key) as HTMLInputElement;
+  const value = (key: string) => input(key).value.trim();
+  function draft() {
+    const name = value("name");
+    if (housekeeping) {
+      const source = value("source"), pattern = value("pattern"), dest = value("dest");
+      summary.textContent = `Move ${pattern || "matching files"} from ${source || "the source folder"} to ${dest || "the destination folder"}.`;
+      return { kind, name, source, pattern, dest };
+    }
+    const detached = input("detached").checked;
+    input("minutes").disabled = detached;
+    const args = input("args").value.split(/\r?\n/).filter(line => line.trim().length);
+    const command = [value("program"), ...args];
+    summary.textContent = "Command: " + command.map(arg => JSON.stringify(arg)).join(" ");
+    return { kind, name, command, cwd: value("cwd") || null, detached,
+      readonly: input("readonly").checked, confirm: input("confirm").checked,
+      timeout_minutes: detached || !value("minutes") ? null : Number(value("minutes")) };
+  }
+  draft();
+  form.oninput = () => { draft(); error.textContent = ""; };
+  let saving = false;
+  dialog.oncancel = e => { if (saving) e.preventDefault(); };
+  dialog.onclose = () => dialog.remove();
+  form.querySelector<HTMLButtonElement>("#cancelJob")!.onclick = () => dialog.close();
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (saving) return;
+    const job = draft();
+    const controls = form.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLTextAreaElement>("input,textarea,button");
+    saving = true;
+    controls.forEach(c => c.disabled = true);
+    try {
+      await invoke("add_project_job", { slug, draft: job });
+      dialog.close();
+      if (current.slug === slug) {
+        setToast(`${job.name} saved.`, "success");
+        await refresh();
+      }
+    } catch (e) {
+      saving = false;
+      controls.forEach(c => c.disabled = false);
+      draft();
+      error.textContent = String(e);
+    }
+  };
+  dialog.showModal();
+}
+
 async function pollJobsNotifications() {
   if (!invokeFn) return;
   try {
+    const revision = notificationRevision;
     const [nextJobs, nextNotes] = await Promise.all([
       invokeFn("list_jobs", { slug: current.slug }) as Promise<JobInfo[]>,
       invokeFn("notifications_poll", { slug: current.slug }) as Promise<NotificationInfo[]>,
     ]);
+    if (revision !== notificationRevision) return;
     const doneToast = finishedToast(jobs, nextJobs);
     for (const j of nextJobs)
       if (j.status === "done" && j.label.endsWith(" (dry-run)"))
@@ -708,7 +1003,7 @@ async function pollJobsNotifications() {
     const ae = document.activeElement as HTMLElement | null;
     const typing = ae && (ae.tagName === "TEXTAREA" ||
       (ae.tagName === "INPUT" && !["capture", "snipSearch"].includes(ae.id)));
-    if (changed && !typing && previewMode !== "edit") render();
+    if (changed && !typing && !ae?.isContentEditable && !dirtyPreview() && previewMode !== "edit") render();
   } catch { /* poll is best-effort; next tick retries */ }
 }
 
@@ -773,6 +1068,8 @@ function nextSummary(task: string) {
 function render() {
   const previousList = app.querySelector(".snippetList");
   if (previousList && snippetProject === current.slug) snippetScroll = previousList.scrollTop;
+  const oldMail = app.querySelector<HTMLElement>(".mailRows");
+  const mailScroll = oldMail?.dataset.folder === sharedFolder ? oldMail.scrollTop : 0;
   const fileScroll = app.querySelector(".fileBrowser .splitList")?.scrollTop ?? 0;
   const keep = {
     capture: document.querySelector<HTMLInputElement>("#capture")?.value ?? "",
@@ -789,11 +1086,13 @@ function render() {
     <strong class="srOnly">AIDE</strong>
     <select id="picker" aria-label="Project">
       ${projects.map((p) => `<option value="${p.slug}" ${p.slug === current.slug ? "selected" : ""}>${esc(p.name)}${p.ok ? "" : " ⚠"}</option>`).join("")}
+      <option value="+existing" ${invokeFn ? "" : "disabled"}>+ Add existing project</option>
+      <option value="+new" ${invokeFn ? "" : "disabled"}>+ New project</option>
     </select>
-    <select id="milestone" aria-label="Milestone">
+    ${state.milestones.length ? `<select id="milestone" aria-label="Milestone">
       <option value="" ${viewing === null ? "selected" : ""}>Current${state.current_milestone ? ` (M${state.current_milestone})` : ""}</option>
       ${state.milestones.map((m) => `<option value="${m.n}" ${viewing === m.n ? "selected" : ""}>${m.label}${m.current ? " · current" : ""}</option>`).join("")}
-    </select>
+    </select>` : `<button id="addMilestones">+ Add milestones</button>`}
     <div class="headerNow"><span class="label">NOW</span> ${esc(nowText(jobs))}</div>
     <span class="timer" id="timer" title="Session">00:00</span>
     <button id="bellBtn" aria-label="Notifications" aria-expanded="${bellOpen}">Notifications${unreadCount(notifications) ? ` <span class="badge bellBadge">${unreadCount(notifications)}</span>` : ""}</button>
@@ -801,9 +1100,11 @@ function render() {
   ${bellOpen ? `<section class="bellPanel" aria-label="Notifications">
     <div class="chips"><strong>Notifications</strong>
       <button class="mini" id="markReadBtn">Mark all read</button>
+      <button class="mini" id="clearNotesBtn" ${notifications.length ? "" : "disabled"}>Clear</button>
       <button class="mini" id="closeBellBtn">Close \u2715</button></div>
     <ul class="rows">${notifications.map((n) => `<li tabindex="0" class="${n.read ? "doneItem" : ""}">
-      ${esc(n.title)} <span class="muted">${esc(n.body)} · ${esc(n.created_label)}</span></li>`).join("")
+      <div>${esc(n.title)} <span class="muted">${esc(n.body)} · ${esc(n.created_label)}</span></div>
+      <button class="dismissNote" data-dismiss-note="${esc(n.id)}" aria-label="Dismiss ${esc(n.title)}" title="Dismiss">×</button></li>`).join("")
       || `<li class="emptyState">${esc(emptyState("notifications"))}</li>`}</ul>
   </section>` : ""}
   <section class="strip">
@@ -827,7 +1128,7 @@ function render() {
     ${tabBtn("checklist", "Checklist", `${state.done}/${state.total}`)}
     ${tabBtn("files", "Files")}
     ${tabBtn("snippets", "Snippets", String(availableSnippets().length))}
-    ${tabBtn("agents", "AGENTS")}
+
     ${tabBtn("shared", "Shared")}
     ${tabBtn("actions", "Actions", runningJobs(jobs).length ? `${runningJobs(jobs).length} running` : "")}
     ${tabBtn("settings", "Settings")}
@@ -839,23 +1140,78 @@ function render() {
     <span>AIDE v${APP_VERSION}</span>
   </footer>` : ""}${modalPreviewHtml()}${ctxMenuHtml()}`;
   tick();
-  if (keep.editor !== null) {
-    const ed = document.querySelector<HTMLTextAreaElement>("#editor");
-    if (ed) ed.value = keep.editor;
+  if (preview && previewCtx && app.querySelector("#editor")) {
+    const doc = preview;
+    const markdown = isMarkdownName(previewCtx.name);
+    const content = markdown ? previewDrafts.get(doc) ?? doc.text : keep.editor ?? doc.text;
+    bindMarkdownEditor(app, content, text => {
+      if (text === doc.text) previewDrafts.delete(doc); else previewDrafts.set(doc, text);
+      const status = app.querySelector("#draftState");
+      if (status) status.textContent = text === doc.text ? "" : "Unsaved changes";
+    });
   }
   if (previewJustOpened) {
     previewJustOpened = false;
     document.querySelector<HTMLButtonElement>("#closePreviewBtn")?.focus();
   }
   document.querySelector<HTMLSelectElement>("#picker")!.onchange = (e) => {
+    const picker = e.target as HTMLSelectElement;
+    if (!allowPreviewChange()) { picker.value = current.slug; return; }
+    if (picker.value === "+new" || picker.value === "+existing") {
+      const importing = picker.value === "+existing";
+      picker.value = current.slug;
+      newWorkspace(async slug => {
+        try {
+          projects = await invokeFn!("list_projects") as ProjectInfo[];
+          const project = projects.find(p => p.slug === slug);
+          if (!project) throw new Error("Project saved. Reopen AIDE to refresh the project list.");
+          sharedFolder = "incoming"; sharedFiles = []; lastUndo = null;
+          current = project;
+          rememberProject();
+          viewing = null; fileTab = ""; fileSubdir = ""; dryRunDone = {}; logView = null; jobs = [];
+          await openTab("checklist");
+          await refresh();
+          await pollJobsNotifications();
+        } catch (err) { setToast(String(err), "error"); render(); }
+      }, importing);
+      return;
+    }
     sharedFolder = "incoming";
     sharedFiles = [];
     lastUndo = null;
     current = projects.find((p) => p.slug === (e.target as HTMLSelectElement).value) ?? current;
+    rememberProject();
     viewing = null; preview = null; previewCtx = null; fileSubdir = ""; dryRunDone = {}; logView = null; jobs = [];
     refresh().then(() => { if (uiTab === "files") loadTabFiles(); if (uiTab === "shared") loadShared(); pollJobsNotifications(); });
   };
-  document.querySelector<HTMLSelectElement>("#milestone")!.onchange = (e) => {
+  const addMilestones = app.querySelector<HTMLButtonElement>("#addMilestones");
+  if (addMilestones) addMilestones.onclick = () => {
+    const dialog = document.createElement("dialog");
+    dialog.className = "handoff";
+    dialog.innerHTML = `<form><h2>Add milestones</h2><label>First milestone title<input required autofocus placeholder="First working version" /></label>
+      <p>The first milestone becomes current. TODO.md stays in place.</p><output role="alert"></output>
+      <div class="handoffFoot"><button type="button">Cancel</button><button type="submit" class="mini on">Create milestone</button></div></form>`;
+    const slug = current.slug;
+    document.body.append(dialog);
+    dialog.onclose = () => dialog.remove();
+    dialog.querySelector("button")!.onclick = () => dialog.close();
+    dialog.querySelector("form")!.onsubmit = async event => {
+      event.preventDefault();
+      const submit = dialog.querySelector<HTMLButtonElement>("[type=submit]")!;
+      submit.disabled = true;
+      try {
+        if (!invokeFn) throw new Error("Open the desktop app to create a milestone.");
+        const title = dialog.querySelector("input")!.value.trim();
+        const result = await invokeFn("add_milestone", { slug, title });
+        dialog.close();
+        if (current.slug === slug) { viewing = null; state = result; await openTab("checklist"); }
+      } catch (e) { dialog.querySelector("output")!.textContent = String(e); submit.disabled = false; }
+    };
+    dialog.showModal();
+  };
+  const milestonePicker = document.querySelector<HTMLSelectElement>("#milestone");
+  if (milestonePicker) milestonePicker.onchange = (e) => {
+    if (!allowPreviewChange()) { milestonePicker.value = viewing === null ? "" : String(viewing); return; }
     const v = (e.target as HTMLSelectElement).value;
     viewing = v === "" ? null : parseInt(v, 10); refresh();
   };
@@ -895,13 +1251,27 @@ function render() {
   app.querySelectorAll<HTMLButtonElement>("[data-uitab]").forEach((b) =>
     b.onclick = () => openTab(b.dataset.uitab as UiTab));
   app.querySelectorAll<HTMLButtonElement>("[data-filetab]").forEach((b) =>
-    b.onclick = () => { fileTab = b.dataset.filetab!; fileSubdir = ""; loadTabFiles(); });
+    b.onclick = () => { if (!allowPreviewChange()) return; fileTab = b.dataset.filetab!; fileSubdir = ""; loadTabFiles(); });
+  wireOutgoing();
+  const mailRows = app.querySelector<HTMLElement>(".mailRows");
+  if (mailRows) {
+    mailRows.scrollTop = mailScroll;
+    mailRows.querySelectorAll<HTMLElement>(".fileRow").forEach(row => {
+      row.onclick = event => {
+        if (!(event.target as Element).closest("button")) row.querySelector<HTMLButtonElement>("[data-preview-name]")?.click();
+      };
+    });
+  }
   app.querySelectorAll<HTMLButtonElement>("[data-shared]").forEach((b) =>
-    b.onclick = () => { sharedFolder = b.dataset.shared as SharedFolder; loadShared(); });
+    b.onclick = () => {
+      if (preview && dirtyPreview()
+          && !window.confirm("Discard unsaved edits?")) return;
+      sharedFolder = b.dataset.shared as SharedFolder; loadShared();
+    });
   app.querySelectorAll<HTMLButtonElement>("[data-open-dir]").forEach((b) =>
-    b.onclick = () => { fileSubdir = joinSubdir(fileSubdir, b.dataset.openDir!); loadTabFiles(); });
+    b.onclick = () => { if (!allowPreviewChange()) return; fileSubdir = joinSubdir(fileSubdir, b.dataset.openDir!); loadTabFiles(); });
   const upDir = document.querySelector<HTMLButtonElement>("#upDir");
-  if (upDir) upDir.onclick = () => { fileSubdir = parentSubdir(fileSubdir); loadTabFiles(); };
+  if (upDir) upDir.onclick = () => { if (!allowPreviewChange()) return; fileSubdir = parentSubdir(fileSubdir); loadTabFiles(); };
   app.querySelectorAll<HTMLButtonElement>("[data-preview-name]").forEach((b) =>
     b.onclick = (event) => {
       const name = b.dataset.previewName!;
@@ -916,8 +1286,8 @@ function render() {
           render();
           return;
         }
-        const editor = app.querySelector<HTMLTextAreaElement>("#editor");
-        if (preview && hasUnsavedEdits(previewMode, editor?.value ?? null, preview.text)
+
+        if (preview && dirtyPreview()
             && !window.confirm("Discard unsaved edits?")) return;
         fileModal = modal;
         if (!modal) paneHidden = false;
@@ -935,7 +1305,7 @@ function render() {
   if (fileList) fileList.scrollTop = fileScroll;
   const paneToggle = app.querySelector<HTMLButtonElement>("#paneToggle");
   if (paneToggle) paneToggle.onclick = () => {
-    if (paneHidden === false && previewMode === "edit") {
+    if (!paneHidden && (previewMode === "edit" || dirtyPreview())) {
       setToast("Save or cancel editing before hiding the preview.");
       render();
       return;
@@ -946,6 +1316,19 @@ function render() {
   };
   app.querySelectorAll<HTMLButtonElement>("[data-move-name]").forEach((b) =>
     b.onclick = () => moveShared(b.dataset.moveName!, b.dataset.moveDest as SharedFolder));
+  const sharedTab = app.querySelector<HTMLElement>("[data-uitab=shared]");
+  if (sharedTab && uiTab === "files") {
+    sharedTab.ondragover = e => { e.preventDefault(); sharedTab.classList.add("dragOver"); };
+    sharedTab.ondragleave = () => sharedTab.classList.remove("dragOver");
+    sharedTab.ondrop = e => {
+      e.preventDefault(); sharedTab.classList.remove("dragOver");
+      try {
+        const item = JSON.parse(e.dataTransfer?.getData("text/plain") ?? "{}");
+        if (item.kind === "tab" && item.name)
+          void receiveFiles(outgoingWorkspace(), [{ name: item.name, tab: fileTab, source: item.name, subdir: fileSubdir }]);
+      } catch { /* external files use the native drop handler */ }
+    };
+  }
   // Drag rows onto chips: shared folders + config tabs.
   app.querySelectorAll<HTMLElement>("[data-drag]").forEach((el) => {
     el.ondragstart = (e) => e.dataTransfer?.setData("text/plain",
@@ -965,7 +1348,7 @@ function render() {
       };
     });
   dropWire("[data-drop]", (name, dest) => { if (dest !== sharedFolder) moveShared(name, dest as SharedFolder); }, "shared");
-  dropWire("[data-drop-tab]", (name, dest) => { if (dest !== fileTab) moveTabFile(name, dest); }, "tab");
+  dropWire("[data-drop-tab]", (name, dest) => { if (!fileSubdir && dest !== fileTab) moveTabFile(name, dest); }, "tab");
   // Context menu on file rows.
   app.querySelectorAll<HTMLElement>("[data-ctx-name]").forEach((el) => {
     el.oncontextmenu = (e) => {
@@ -1004,7 +1387,7 @@ function render() {
   if (toastClose) toastClose.onclick = () => { setToast(""); lastUndo = null; render(); };
   const setup = app.querySelector<HTMLButtonElement>("#setupLayout");
   if (setup) setup.onclick = async () => {
-    if (!invokeFn || !window.confirm(`Set up ${current.name}? Create missing root files and folders and move legacy milestones into skills/milestones if needed. Also create handoff folders in ${state.shared_root ?? "the project root"}.`)) return;
+    if (!invokeFn || !window.confirm(`Set up ${current.name}? Create missing root files and folders and keep existing milestone folders in place. Also create handoff folders in ${state.shared_root ?? "the project root"}.`)) return;
     setup.disabled = true;
     try {
       await invokeFn("setup_project_layout", { slug: current.slug });
@@ -1013,6 +1396,18 @@ function render() {
     } catch (e) { setToast(String(e), "error"); render(); }
   };
   const folderForm = app.querySelector<HTMLFormElement>("#projectFolder");
+  if (folderForm) {
+    const mode = folderForm.querySelector<HTMLSelectElement>("[name=mode]")!;
+    const folder = folderForm.querySelector<HTMLInputElement>("[name=folder]")!;
+    const hint = folderForm.querySelector<HTMLElement>("#folderHint")!;
+    mode.onchange = () => {
+      const link = mode.value === "link";
+      folder.placeholder = link ? "context/research" : "drafts";
+      hint.textContent = link
+        ? "Enter an existing folder’s relative path or an absolute path within an allowed root."
+        : "Create one subfolder under the project root. Enter a name without path separators.";
+    };
+  }
   if (folderForm) folderForm.onsubmit = async (event) => {
     event.preventDefault();
     if (!invokeFn) return;
@@ -1037,8 +1432,42 @@ function render() {
     b.onclick = () => { settings = { ...settings, density: b.dataset.density as Settings["density"] }; saveSettings(); });
   app.querySelectorAll<HTMLButtonElement>("[data-pmode]").forEach((b) =>
     b.onclick = () => { previewMode = b.dataset.pmode as typeof previewMode; render(); });
+  const attach = app.querySelector<HTMLButtonElement>("#attachOutgoing");
+  const choose = app.querySelector<HTMLInputElement>("#chooseAttachment");
+  if (attach && choose && previewCtx && preview) {
+    const slug = current.slug, ctx = previewCtx, expected = preview.text;
+    attach.onclick = () => {
+      if (dirtyPreview()) {
+        setToast("Save the brief before attaching files.", "error"); render(); return;
+      }
+      choose.click();
+    };
+    choose.onchange = async () => {
+      const files = Array.from(choose.files ?? []);
+      if (!files.length || !invokeFn) return;
+      attach.disabled = true;
+      try {
+        const attachments = [];
+        for (const file of files) {
+          attachments.push({ name: file.name, bytes: Array.from(new Uint8Array(await file.arrayBuffer())) });
+        }
+        if (current.slug !== slug || previewCtx !== ctx) return;
+        if (dirtyPreview()) throw new Error("Save your edits before attaching files.");
+        const updated = await invokeFn("attach_outgoing", { slug, name: ctx.name, expected, attachments });
+        if (current.slug !== slug || previewCtx !== ctx) return;
+        const latest = editorValue();
+        preview = updated;
+        if (latest !== null && latest !== expected) previewDrafts.set(updated, latest + updated.text.slice(expected.length));
+        previewMode = "render";
+        sharedFiles = await invokeFn("list_shared", { slug, folder: "outgoing" });
+        setToast("Attached files and appended SEE references.", "success");
+      } catch (e) { setToast(String(e), "error"); }
+      render();
+    };
+  }
   const copyAll = document.querySelector<HTMLButtonElement>("#copyAllBtn");
   if (copyAll && previewCtx) copyAll.onclick = () =>
+    dirtyPreview() ? copyText(editorValue()!) :
     previewCtx!.kind === "agents" ? copyText(preview?.text ?? "")
                                   : copyContents(previewCtx!.kind, previewCtx!.name);
   app.querySelectorAll<HTMLButtonElement>("[data-layout]").forEach((b) =>
@@ -1049,20 +1478,26 @@ function render() {
   if (backdrop) backdrop.onclick = (e) => { if (e.target === backdrop) closePreview(); };
   const openAgents = document.querySelector<HTMLButtonElement>("#openAgentsBtn");
   if (openAgents) openAgents.onclick = () => showAgentsPreview();
-  const openAgentsRow = document.querySelector<HTMLButtonElement>("#openAgentsRow");
-  if (openAgentsRow) openAgentsRow.onclick = () => showAgentsPreview();
   const saveBtn = document.querySelector<HTMLButtonElement>("#saveBtn");
   if (saveBtn && previewCtx) saveBtn.onclick = async () => {
-    const text = document.querySelector<HTMLTextAreaElement>("#editor")!.value;
+    const text = editorValue() ?? preview?.text ?? document.querySelector<HTMLTextAreaElement>("#editor")!.value;
+    if (saveBtn.disabled) return;
+    saveBtn.disabled = true;
     const ctx = previewCtx!;
     try {
-      if (invokeFn) preview = await invokeFn("save_file",
+      if (invokeFn) {
+        const saved = await invokeFn("save_file",
         { slug: current.slug, kind: ctx.kind, location: ctx.location, name: ctx.name, text, subdir: ctx.kind === "tab" ? fileSubdir : "" });
+        if (previewCtx !== ctx) return;
+        const latest = editorValue();
+        preview = saved;
+        if (latest !== null && latest !== text) previewDrafts.set(saved, latest);
+      }
       else {
         demoText[ctx.name] = text;
         preview = { ...preview!, text };
       }
-      previewMode = isMarkdownName(ctx.name) ? "render" : "source";
+      previewMode = isMarkdownName(ctx.name) ? (previewMode === "source" ? "source" : "render") : "source";
       setToast(`Saved ${ctx.name} (backup written).`, "success");
     } catch (e) { setToast(String(e), "error"); }
     render();
@@ -1071,6 +1506,28 @@ function render() {
   if (bellBtn) bellBtn.onclick = () => { bellOpen = !bellOpen; render(); };
   const closeBell = document.querySelector<HTMLButtonElement>("#closeBellBtn");
   if (closeBell) closeBell.onclick = () => { bellOpen = false; render(); };
+  app.querySelectorAll<HTMLButtonElement>("[data-dismiss-note]").forEach(button => {
+    button.onclick = async () => {
+      const id = button.dataset.dismissNote!;
+      button.disabled = true;
+      try {
+        if (invokeFn) await invokeFn("notifications_dismiss", { id });
+        notificationRevision++;
+        notifications = notifications.filter(n => n.id !== id);
+      } catch (e) { setToast(String(e), "error"); }
+      render();
+    };
+  });
+  const clearNotes = app.querySelector<HTMLButtonElement>("#clearNotesBtn");
+  if (clearNotes) clearNotes.onclick = async () => {
+    clearNotes.disabled = true;
+    try {
+      if (invokeFn) await invokeFn("notifications_clear");
+      notificationRevision++;
+      notifications = [];
+    } catch (e) { setToast(String(e), "error"); }
+    render();
+  };
   const markRead = document.querySelector<HTMLButtonElement>("#markReadBtn");
   if (markRead) markRead.onclick = async () => {
     try { notifications = invokeFn ? await invokeFn("notifications_mark_read")
@@ -1078,6 +1535,10 @@ function render() {
     catch (e) { setToast(String(e), "error"); }
     render();
   };
+  const addAction = app.querySelector<HTMLButtonElement>("#addAction");
+  if (addAction) addAction.onclick = () => openJobForm("action");
+  const addHousekeeping = app.querySelector<HTMLButtonElement>("#addHousekeeping");
+  if (addHousekeeping) addHousekeeping.onclick = () => openJobForm("housekeeping");
   app.querySelectorAll<HTMLButtonElement>("[data-run-action]").forEach((b) => b.onclick = () => {
     const name = b.dataset.runAction!;
     if (b.dataset.confirm === "true" && !window.confirm(`Run ${name}?`)) return;
@@ -1226,6 +1687,7 @@ function tick() {
   el.textContent = `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
 }
 document.addEventListener("keydown", (e) => {
+  if (document.querySelector("dialog[open]")) return;
   if (shouldClosePreview(e.key, !!preview)) { e.preventDefault(); closePreview(); return; }
   if (e.key === "Escape") {
     if (ctxMenu) { ctxMenu = null; render(); }
@@ -1235,6 +1697,7 @@ document.addEventListener("keydown", (e) => {
   const ae = document.activeElement as HTMLElement | null;
   const typing = !!ae && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" ||
     ae.tagName === "SELECT" || ae.isContentEditable);
+  if (ae?.isContentEditable) return;
   if (ae?.id === "editor" && (e.ctrlKey || e.metaKey)) return; // leave editor combos alone
   const a = shortcutFor({ key: e.key, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, typing });
   if (!a) return;
