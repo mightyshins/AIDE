@@ -6,14 +6,12 @@ use std::sync::{Mutex, atomic::{AtomicU64, Ordering}};
 use std::time::{Duration, Instant};
 use tauri::Emitter;
 
-// A renderer may reference only files actually dropped on this window.
+// A renderer may reference only files selected through the picker or dropped on this window.
 static DROPS: std::sync::LazyLock<Mutex<HashMap<u64, (Instant, PathBuf)>>> =
     std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
 static NEXT_DROP: AtomicU64 = AtomicU64::new(1);
 
-pub fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
-    if window.label() != "main" { return; }
-    let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, position, .. }) = event else { return };
+fn register_attachments(paths: &[PathBuf]) -> Vec<(u64,String)> {
     let mut files = Vec::new();
     let mut pending = DROPS.lock().unwrap_or_else(|e| e.into_inner());
     pending.retain(|_, (time, _)| time.elapsed() < Duration::from_secs(7200));
@@ -24,6 +22,53 @@ pub fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
         files.push((id, name));
     }
     drop(pending);
+
+    files
+}
+
+#[cfg(windows)]
+fn browse_attachments() -> Result<Vec<(u64,String)>,String> {
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+        CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, FOS_ALLOWMULTISELECT,
+        FOS_FORCEFILESYSTEM, FOS_FILEMUSTEXIST, SIGDN_FILESYSPATH};
+    use windows::Win32::Foundation::HWND;
+    use std::os::windows::ffi::OsStringExt;
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().map_err(|e| e.to_string())?;
+        let result = (|| -> windows::core::Result<Vec<PathBuf>> {
+            let picker: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+            picker.SetOptions(picker.GetOptions()? | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST)?;
+            if let Err(e) = picker.Show(Some(HWND::default())) {
+                if e.code().0 as u32 == 0x800704c7 { return Ok(Vec::new()); }
+                return Err(e);
+            }
+            let selected = picker.GetResults()?;
+            let mut paths = Vec::new();
+            for index in 0..selected.GetCount()? {
+                let path = selected.GetItemAt(index)?.GetDisplayName(SIGDN_FILESYSPATH)?;
+                paths.push(PathBuf::from(std::ffi::OsString::from_wide(path.as_wide())));
+                CoTaskMemFree(Some(path.0.cast()));
+            }
+            Ok(paths)
+        })();
+        CoUninitialize();
+        result.map(|paths| register_attachments(&paths)).map_err(|e| e.to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn choose_attachments() -> Result<Vec<(u64,String)>,String> {
+    #[cfg(windows)]
+    { tauri::async_runtime::spawn_blocking(browse_attachments).await.map_err(|e| e.to_string())? }
+    #[cfg(not(windows))]
+    { Err("Use the browser file input.".into()) }
+}
+
+pub fn window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+    if window.label() != "main" { return; }
+    let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, position, .. }) = event else { return };
+    let files = register_attachments(paths);
     let _ = window.emit("handoff-drop", (position.x, position.y, files));
 }
 
@@ -38,7 +83,8 @@ pub struct Attachment {
 }
 
 #[derive(Deserialize)]
-pub struct Brief { title: String, body: String, filename: String }
+#[serde(rename_all = "camelCase")]
+pub struct Brief { title: String, body: String, filename: String, reply_to: Option<String> }
 
 fn destination(dir: &Path, name: &str, cfg: &Config) -> Result<PathBuf, String> {
     plain_filename(name)?;
@@ -86,6 +132,17 @@ pub async fn create_outgoing(slug: String, brief: Option<Brief>, attachments: Ve
             if b.title.trim().is_empty() || b.body.trim().is_empty() || !b.filename.ends_with(".md") {
                 return Err("Enter a title and Markdown.".to_string());
             }
+            if let Some(source) = &b.reply_to {
+                plain_filename(source)?;
+                if source.chars().any(char::is_control) || source.contains(':') { return Err("Invalid source name.".into()); }
+                let mut found = false;
+                for mailbox in ["incoming", "incoming/read"] {
+                    let original = shared_dir(&cfg, mailbox)?.join(source);
+                    ensure_inside(&cfg, &original)?;
+                    if original.symlink_metadata().is_ok_and(|m| m.is_file()) { found = true; break; }
+                }
+                if !found { return Err("Original missing from Incoming and Read. Your draft has been kept.".into()); }
+            }
             outputs.push(destination(&dir, &b.filename, &cfg)?);
         }
         if outputs.is_empty() { return Err("Choose files to copy.".into()); }
@@ -105,6 +162,9 @@ pub async fn create_outgoing(slug: String, brief: Option<Brief>, attachments: Ve
                     }
                 } else if let Some(b) = &brief {
                     let mut text = format!("# {}\n\n{}\n", b.title.trim(), b.body.trim_end());
+                    if let Some(original) = &b.reply_to {
+                        text = format!("# {}\n\nIn reply to: {}\n\n{}\n", b.title.trim(), original, b.body.trim_end());
+                    }
                     if !attachments.is_empty() {
                         text.push_str("\n## Attachments\n");
                         for item in &attachments { text.push_str(&format!("SEE:[{}]\n", item.name)); }
@@ -208,4 +268,41 @@ pub fn handoff_references(slug: String, folder: String, name: String) -> Result<
         }
     }
     Ok(names)
+}
+#[derive(Serialize)]
+pub struct MailSummary {
+    incoming: usize,
+    replies: HashMap<String, Vec<(String, String)>>,
+}
+
+// Read only the header. The original is a reference, never an attachment.
+#[tauri::command]
+pub async fn mail_summary(slug: String) -> Result<MailSummary, String> {
+    use std::io::Read;
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = find_config(&slug)?;
+        let mut result = MailSummary { incoming: 0, replies: HashMap::new() };
+        for folder in ["incoming", "outgoing", "outgoing/read", "approved", "archive"] {
+            let dir = shared_dir(&cfg, folder)?;
+            if !dir.is_dir() { continue; }
+            for entry in fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {
+                if !entry.file_type().is_ok_and(|ty| ty.is_file()) { continue; }
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.ends_with(".bak") || name.ends_with(".tmp") { continue; }
+                if folder == "incoming" { result.incoming += 1; continue; }
+                if markdown_file(&name).is_err() || ensure_inside(&cfg, &entry.path()).is_err() { continue; }
+                let mut header = Vec::new();
+                let Ok(file) = File::open(entry.path()) else { continue };
+                if file.take(4096).read_to_end(&mut header).is_err() { continue; }
+                let text = String::from_utf8_lossy(&header);
+                if let Some(source) = text.lines().nth(2).and_then(|line| line.strip_prefix("In reply to: ")) {
+                    if plain_filename(source).is_ok() {
+                        result.replies.entry(source.into()).or_default().push((folder.into(), name));
+                    }
+                }
+            }
+        }
+        for links in result.replies.values_mut() { links.sort_by(|a,b| b.1.cmp(&a.1)); }
+        Ok(result)
+    }).await.map_err(|e| e.to_string())?
 }

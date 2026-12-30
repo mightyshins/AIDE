@@ -68,10 +68,68 @@ function asMarkdown(node: Node): string {
   }
 }
 
+type InsertChoice = {title:string; body:string; project:string};
+let choices:()=>InsertChoice[] = ()=>[];
+export function setSnippetSource(source:()=>InsertChoice[]) { choices=source; }
+
+function bindInsertion(input:HTMLTextAreaElement) {
+  const rich=input.parentElement?.querySelector<HTMLElement>(".richBody");
+  const target=rich ?? input;
+  const button=document.createElement("button");
+  button.type="button";
+  button.className="mini insertSnippet";
+  button.textContent="Insert snippet";
+  const anchor=rich?.previousElementSibling ?? input.closest(".sourceStack") ?? input;
+  anchor.before(button);
+  button.onmousedown=e=>e.preventDefault();
+  button.onclick=()=>{
+    const start=input.selectionStart, end=input.selectionEnd;
+    const selection=window.getSelection();
+    const range=rich && selection?.rangeCount && rich.contains(selection.getRangeAt(0).commonAncestorContainer)
+      ? selection.getRangeAt(0).cloneRange() : null;
+    const dialog=document.createElement("dialog");
+    dialog.className="taskMenu";
+    dialog.innerHTML='<h2>Insert snippet</h2><input type="search" aria-label="Find snippet" placeholder="Find snippet" autofocus><ul class="rows"></ul><button type="button">Cancel</button>';
+    document.body.append(dialog);
+    const query=dialog.querySelector("input")!;
+    const list=dialog.querySelector("ul")!;
+    dialog.onclose=()=>dialog.remove();
+    dialog.querySelector("button")!.onclick=()=>dialog.close();
+    function draw(){
+      list.replaceChildren();
+      for(const s of choices().filter(x=>x.title.toLowerCase().includes(query.value.toLowerCase()))){
+        const row=document.createElement("li");
+        const insert=document.createElement("button");
+        insert.type="button";
+        insert.textContent=s.title+" · "+(s.project||"Global");
+        insert.onclick=()=>{
+          dialog.close();
+          if(!target.isConnected)return;
+          target.focus();
+          if(rich){
+            const sel=window.getSelection();
+            if(range && sel){sel.removeAllRanges();sel.addRange(range);}
+            else if(sel){sel.selectAllChildren(rich);sel.collapseToEnd();}
+            document.execCommand("insertText",false,s.body);
+          } else {
+            input.setRangeText(s.body,start,end,"end");
+            input.dispatchEvent(new Event("input",{bubbles:true}));
+          }
+        };
+        row.append(insert);list.append(row);
+      }
+      if(!list.children.length) list.textContent="No matching project or global snippets.";
+    }
+    query.oninput=draw;
+    draw();dialog.showModal();
+  };
+}
+
 export function bindMarkdownEditor(app: HTMLElement, text: string, changed: (value: string) => void) {
   const input = app.querySelector<HTMLTextAreaElement>("#editor")!;
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   input.value = text;
+  bindInsertion(input);
   const source = app.querySelector<HTMLElement>(".sourceStack pre");
   if (source) {
     const scroll = () => { source.scrollTop = input.scrollTop; source.scrollLeft = input.scrollLeft; };

@@ -3,6 +3,31 @@
 All notable changes to AIDE. Version in `package.json`,
 `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json` must match.
 
+## [Unreleased]
+
+- M10 — Files supports filename search in the current folder, clickable breadcrumbs, project pins and the ten most recently previewed files.
+- Shared groups reply links under originals and provides links back from replies. Folder filters show unread Incoming items, saved drafts and replied messages.
+- Choose + Task in Files or Shared to capture a linked task in TODO.md. Select TODO.md in the milestone picker to open it. Missing documents leave the task intact.
+
+- M9 adds project-specific Focus mode with visible NOW, expandable NEXT, Done, Skip and Ctrl+K capture. Quiet job alerts in Notifications keeps completed jobs available for later review.
+- Where I left off saves a local note per project and shows it on return. Workspace tabs remember their positions independently.
+
+- M8 checklist opens on unfinished tasks with remaining count, section headings, search, Completed and All views, and a NEXT marker. Filters and scroll are saved per project and checklist.
+- Drag tasks within a section or use the task menu to move, edit, make next, defer or remove. Undo restores the most recent checklist change in this session. Moves keep indented notes and subtasks together.
+
+- Shared now lets you reply beside the original in Incoming or Incoming · Read.
+  Replies are numbered Markdown files in Outgoing. After saving, choose
+  Leave in Incoming or Mark as read. Approval stays separate.
+- Incoming shows a count of files awaiting review. Draft and Replied labels
+  identify work in progress and saved replies. Open a linked reply directly
+  from the original. Selected rows and keyboard focus have distinct markers.
+- New handoffs and replies save title, Markdown and attachment names locally.
+  Reattach or remove pending files before submitting a recovered draft.
+- AIDE remembers the last tab, folder, selected file, reading position,
+  Quick Capture text and expanded task details per project. Local file edits
+  can be recovered, with a comparison if the saved file changed.
+- Background job and notification updates no longer rebuild the workspace.
+
 ## [0.1.1] — 2026-12-29
 
 ### M7 — Interface and project workflows

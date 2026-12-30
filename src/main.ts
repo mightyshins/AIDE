@@ -1,17 +1,19 @@
+import { savedBrief } from "./handoff";
+import { draftId, readLocal, writeLocal, projectKey, type ReadingPlace } from "./lib/resume";
 import { highlightMarkdown, markdownEditor, bindMarkdownEditor } from "./lib/markdownEditor";
 import { newWorkspace } from "./workspace";
 import { installDrops, newHandoff, receiveFiles } from "./handoff";
 import "./style.css";
 import { parseChecklist, applyDone, applySkip, applyCapture } from "./lib/checklist";
 import { searchSnippets, parseTags, removeSnippet, updateSnippet, type Snippet } from "./lib/snippets";
-import { SHARED_FOLDERS, sharedMoveTargets, moveLabel, formatSize, stripTxtMarker, tabMoveTargets, isTextName, isImageName, joinSubdir, parentSubdir, type SharedFolder } from "./lib/files";
+import { isSharedFolder, SHARED_FOLDERS, sharedMoveTargets, moveLabel, formatSize, stripTxtMarker, tabMoveTargets, isTextName, isImageName, joinSubdir, parentSubdir, type SharedFolder } from "./lib/files";
 import { renderMarkdown, isMarkdownName } from "./lib/markdown";
 import { parsePreviewLayout, shouldClosePreview, hasUnsavedEdits, PREVIEW_LAYOUT_KEY, type PreviewLayout } from "./lib/preview";
 import { deployReady, unreadCount, nowText, finishedToast, runningJobs } from "./lib/actions";
 import { APP_VERSION, SETTINGS_KEY, parseSettings, toastAutoDismissMs, shortcutFor, SHORTCUT_HELP, emptyState, loadingLabel, type Settings, type Toast, type ToastKind } from "./lib/polish";
 
 interface ProjectInfo { slug: string; name: string; ok: boolean; warnings: string[]; errors: string[] }
-interface Item { text: string; done: boolean }
+interface Item { text: string; done: boolean; section?:string; group?:number; depth?:number }
 interface MilestoneInfo { n: number; label: string; current: boolean }
 interface TabInfo { name: string; kind: string; readonly: boolean; exists: boolean }
 interface ActionInfo { name: string; confirm: boolean; readonly: boolean; detached: boolean }
@@ -23,7 +25,7 @@ interface ProjectState {
   slug: string; name: string; todo_exists: boolean; agents_exists: boolean;
   agents_preview: string; milestones: MilestoneInfo[];
   current_milestone: number | null; viewing_milestone: number | null;
-  readonly_browse: boolean; source_label: string; items: Item[];
+  readonly_browse: boolean; revision?:string; source_label: string; items: Item[];
   next: string | null; done: number; total: number; note: string;
   tabs: TabInfo[]; shared_root: string | null;
   actions: ActionInfo[]; deploys: DeployInfo[]; housekeeping: HousekeepingInfo[];
@@ -159,7 +161,9 @@ function setToast(text: string, kind: ToastKind = "info") {
   toast = text ? { text, kind } : null;
   if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
   const ms = toast ? toastAutoDismissMs(kind) : null;
-  if (ms !== null) toastTimer = setTimeout(() => { toast = null; lastUndo = null; render(); }, ms);
+  if (ms !== null) toastTimer = setTimeout(() => {
+    toast = null; lastUndo = null; app.querySelector(".toast")?.remove();
+  }, ms);
 }
 let settings: Settings = parseSettings((() => { try { return localStorage.getItem(SETTINGS_KEY); } catch { return null; } })());
 function applySettings() {
@@ -189,8 +193,47 @@ const previewDrafts = new WeakMap<Preview, string>();
 function editorValue() {
   return preview ? previewDrafts.get(preview) ?? (previewMode === "edit" ? app.querySelector<HTMLTextAreaElement>("#editor")?.value ?? null : null) : null;
 }
+function localEditKey() {
+  return previewCtx && previewCtx.kind !== "agents"
+    ? draftId(current.slug, previewCtx.kind, previewCtx.location, previewCtx.kind === "tab" ? fileSubdir : "", previewCtx.name) : "";
+}
+let unsavedLocally = false;
 function dirtyPreview() { return !!preview && hasUnsavedEdits("edit", editorValue(), preview.text); }
-function allowPreviewChange() { return !dirtyPreview() || window.confirm("Discard unsaved edits?"); }
+function allowPreviewChange() {
+  if (!dirtyPreview()) return true;
+  if (unsavedLocally) return window.confirm("Draft storage failed. Discard unsaved changes?");
+  return true;
+}
+function recoverEditor() {
+  const key = localEditKey();
+  const saved = key ? readLocal<{ saved: string; draft: string }>(key) : null;
+  if (!preview?.editable || !saved || typeof saved.draft !== "string" || saved.draft === preview.text) return;
+  if (saved.saved !== preview.text) {
+    const dialog = document.createElement("dialog");
+    dialog.className = "handoff";
+    dialog.innerHTML = `<form method="dialog"><h2>File changed since your draft</h2>
+      <p>Compare this draft with the current file before saving.</p>
+      <label>Saved file<textarea readonly rows="4"></textarea></label>
+      <label>Local draft<textarea readonly rows="5"></textarea></label>
+      <div class="handoffFoot"><button value="keep" autofocus>Keep file and draft</button><button value="restore">Edit draft</button></div></form>`;
+    const fields = dialog.querySelectorAll("textarea");
+    fields[0].value = preview.text; fields[1].value = saved.draft;
+    const doc = preview;
+    document.body.append(dialog);
+    dialog.onclose = () => {
+      dialog.remove();
+      if (dialog.returnValue === "restore" && preview === doc) {
+        previewDrafts.set(doc, saved.draft);
+        previewMode = "edit";
+        render();
+      }
+    };
+    dialog.showModal();
+    return;
+  }
+  previewDrafts.set(preview, saved.draft);
+  if (previewCtx && !isMarkdownName(previewCtx.name)) previewMode = "edit";
+}
 let previewCtx: { kind: "tab" | "shared" | "agents"; location: string; name: string } | null = null;
 let previewMode: "render" | "source" | "edit" = "source";
 // Modal overlay by default; split = list left / preview right. Remembered.
@@ -201,6 +244,97 @@ let paneHidden = false;
 let fileModal = false;
 let pendingFileClick = 0;
 let expandedTask = "";
+type ReplyLink = [SharedFolder, string];
+type MailSummary = { incoming: number; replies: Record<string, ReplyLink[]> };
+let mail: MailSummary = { incoming: 0, replies: {} };
+let mailVersion = 0;
+const incomingFolder = () => sharedFolder === "incoming" || sharedFolder === "incoming/read";
+function linksFor(name: string): ReplyLink[] {
+  return Object.hasOwn(mail.replies, name) ? mail.replies[name] : [];
+}
+function folderBadge(folder: SharedFolder) {
+  return folder === "incoming" && mail.incoming ? `<span class="badge">${mail.incoming}</span>` : "";
+}
+async function syncMail() {
+  if (!invokeFn || !current.ok) return;
+  const slug = current.slug;
+  const version = ++mailVersion;
+  try {
+    const summary = await invokeFn("mail_summary", { slug }) as MailSummary;
+    if (current.slug !== slug || version !== mailVersion) return;
+    mail = summary;
+    const tab = app.querySelector("[data-uitab=shared]");
+    const folder = app.querySelector("[data-shared=incoming]");
+    for (const node of [tab, folder]) {
+      if (!node) continue;
+      if (node.querySelector(".badge")?.textContent === (mail.incoming ? String(mail.incoming) : "")) continue;
+      node.querySelector(".badge")?.remove();
+      if (mail.incoming) node.insertAdjacentHTML("beforeend", folderBadge("incoming"));
+    }
+    if (uiTab === "shared" && incomingFolder()) {
+      app.querySelectorAll<HTMLElement>("[data-mail-state]").forEach(el =>
+        { const label = mailLabel(el.dataset.mailState!); if (el.textContent !== label) el.textContent = label; });
+    }
+  } catch { /* A missing mailbox stays usable via its existing error UI. */ }
+}
+function mailLabel(name: string) {
+  const labels: string[] = [];
+  if (savedBrief(current.slug, name)) labels.push("Draft");
+  if (linksFor(name).length) labels.push("Replied");
+  return labels.join(" · ");
+}
+function replyControls() {
+  if (!previewCtx || previewCtx.kind !== "shared" || !incomingFolder() || previewCtx.location !== sharedFolder) return "";
+  const links = linksFor(previewCtx.name);
+  return `<button class="mini on" id="replyBrief">${savedBrief(current.slug, previewCtx.name) ? "Resume draft" : "Reply"}</button>
+    ${links.length ? `<div class="replyLinks"><span>Replied</span>${links.map(([folder, file]) =>
+      `<button class="mini" data-reply-folder="${esc(folder)}" data-reply-file="${esc(file)}">Open reply · ${esc(file)}</button>`).join("")}</div>` : ""}`;
+}
+
+async function afterHandoff(slug: string, filename: string, original?: string) {
+  if (current.slug !== slug) return;
+  await syncMail();
+  if (current.slug !== slug) return;
+  setToast("Created in Outgoing: " + filename, "success");
+  render();
+  if (!original || sharedFolder !== "incoming" || uiTab !== "shared") return;
+  const dialog = document.createElement("dialog");
+  dialog.className = "handoff";
+  dialog.innerHTML = `<form method="dialog"><h2>Reply created in Outgoing</h2>
+    <p>${esc(filename)}</p><p>Mark <strong>${esc(original)}</strong> as read?</p>
+    <div class="handoffFoot"><button value="keep" autofocus>Leave in Incoming</button>
+    <button value="read">Mark as read</button></div></form>`;
+  document.body.append(dialog);
+  dialog.onclose = async () => {
+    const move = dialog.returnValue === "read";
+    dialog.remove();
+    if (current.slug !== slug || uiTab !== "shared" || sharedFolder !== "incoming") return;
+    if (move && previewCtx?.name === original) await moveShared(original, "incoming/read", false);
+    app.querySelector<HTMLButtonElement>("#replyBrief")?.focus({ preventScroll: true });
+  };
+  dialog.showModal();
+}
+
+function wireReplies() {
+  const reply = app.querySelector<HTMLButtonElement>("#replyBrief");
+  if (reply && previewCtx && preview) reply.onclick = () => {
+    if (!preview || !previewCtx) return;
+    const name = previewCtx.name;
+    newHandoff(outgoingWorkspace(), { name, text: editorValue() ?? preview.text, image: preview.image,
+      note: preview.note, markdown: isMarkdownName(name) });
+  };
+  app.querySelectorAll<HTMLButtonElement>("[data-reply-file]").forEach(button => {
+    button.onclick = async () => {
+      if (!allowPreviewChange()) return;
+      const folder = button.dataset.replyFolder as SharedFolder;
+      const name = button.dataset.replyFile!;
+      const slug = current.slug;
+      sharedFolder = folder;
+      await loadShared();
+      if (current.slug === slug && sharedFolder === folder && uiTab === "shared") await showPreview("shared", name);
+    };
+  });
+}
 let listNote = "";
 type Undo =
   | { type: "move-tab"; name: string; from: string; to: string }
@@ -246,6 +380,127 @@ async function suggestIgnoreRules(projectList: ProjectInfo[]) {
   }
 }
 
+let readingProject = "";
+let restoring = false;
+
+let workspaceEpoch = 0;
+
+
+function rememberPlace() {
+  if (restoring || readingProject !== current.slug || loading || !invokeFn) return;
+  const scroll = (selector: string) => app.querySelector<HTMLElement>(selector)?.scrollTop ?? 0;
+  const selected = previewCtx && previewCtx.kind !== "agents" ? previewCtx.name : "";
+  const scrollBody = app.querySelector<HTMLElement>(".previewPane .md,.modalCard .md,.previewPane pre:not(.syntaxMd),.modalCard pre:not(.syntaxMd),#editor:not([hidden])");
+  const place: ReadingPlace = {
+    tab: uiTab, fileTab, subdir: fileSubdir, folder: sharedFolder,
+    selected, listTop: scroll(".mailRows,.fileBrowser .splitList"),
+    previewTop: scroll(".previewPane,.modalCard"),
+    contentTop: scrollBody?.scrollTop ?? 0,
+    mode: previewMode,
+    pageTop: document.scrollingElement?.scrollTop ?? 0, panelTop: scroll(".panel"),
+    milestone: viewing
+  };
+  writeLocal(projectKey(current.slug, "place"), place);
+  writeLocal(projectKey(current.slug, "place/"+uiTab), place);
+  if (uiTab === "snippets") {
+    writeLocal(projectKey(current.slug, "snippetQuery"), snippetQuery);
+    writeLocal(projectKey(current.slug, "snippetScope"), snippetFilter);
+    writeLocal(projectKey(current.slug, "snippetId"), selectedSnippet);
+    writeLocal(projectKey(current.slug, "snippetScroll"), scroll(".snippetList"));
+  }
+}
+function watchReadingPlace() {
+  readingProject = current.slug;
+  rememberPlace();
+}
+async function restoreTab(place: ReadingPlace, tab: UiTab, turn: number) {
+      if (isSharedFolder(place.folder)) sharedFolder = place.folder;
+      if (state.tabs.some(t => t.exists && t.name === place.fileTab)) {
+        fileTab = place.fileTab;
+        if (typeof place.subdir === "string") fileSubdir = place.subdir;
+      }
+      await displayTab(tab);
+      if (turn !== workspaceEpoch || (uiTab as UiTab) !== tab) return;
+      if (tab === "files" && fileSubdir && listNote) { fileSubdir = ""; await loadTabFiles(); }
+      if (turn !== workspaceEpoch || (uiTab as UiTab) !== tab) return;
+      const list = tab === "files" ? tabFiles : sharedFiles;
+      if ((tab === "files" || tab === "shared") && list.some(f => f.name === place.selected && !f.is_dir)) {
+        if (tab === "files") paneHidden = false;
+        await showPreview(tab === "files" ? "tab" : "shared", place.selected);
+        if (turn !== workspaceEpoch || (uiTab as UiTab) !== tab) return;
+        if (preview && place.mode === "source" && isMarkdownName(place.selected)) {
+          previewMode = "source"; render();
+        }
+      }
+      if (turn !== workspaceEpoch || (uiTab as UiTab) !== tab) return;
+      const restore = (selector: string, top: number) => {
+        const item = app.querySelector<HTMLElement>(selector);
+        if (item && Number.isFinite(top)) item.scrollTop = top;
+      };
+      restore(".mailRows,.fileBrowser .splitList", place.listTop);
+      restore(".previewPane,.modalCard", place.previewTop);
+      restore(".previewPane .md,.modalCard .md,.previewPane pre:not(.syntaxMd),.modalCard pre:not(.syntaxMd),#editor:not([hidden])", place.contentTop);
+      restore(".panel", place.panelTop);
+      if (Number.isFinite(place.pageTop)) window.scrollTo(0, place.pageTop);
+
+}
+
+function preference(name:string) { return readLocal<boolean>(projectKey(current.slug,name)) === true; }
+function compactNext(task:string) {
+  return `<details><summary>${esc(task.slice(0,74))}${task.length>74?"…":""}</summary>${esc(task)}</details>`;
+}
+function openCapture() {
+  app.querySelector(".pinned")?.classList.add("showCapture");
+  app.querySelector<HTMLInputElement>("#capture")?.focus();
+}
+let noteVisible=false;
+async function resumeWorkspace() {
+  noteVisible=!!readLocal<string>(projectKey(current.slug,"leftOff"));
+  const slug = current.slug;
+  const turn = ++workspaceEpoch;
+  restoring = true;
+  readingProject = "";
+  notificationRevision++;
+  mail = { incoming: 0, replies: {} };
+  viewing = null;
+  folderQuery=""; mailFilter="All";
+  fileTab = ""; fileSubdir = ""; sharedFolder = "incoming";
+  preview = null; previewCtx = null; lastUndo = null;
+  jobs = []; notifications = []; dryRunDone = {}; logView = null;
+  uiTab = "checklist";
+  const place = readLocal<ReadingPlace>(projectKey(slug, "place"));
+  snippetQuery = readLocal<string>(projectKey(slug, "snippetQuery")) ?? "";
+  snippetProject = slug;
+  selectedSnippet = readLocal<string>(projectKey(slug, "snippetId")) ?? "";
+  snippetScroll = readLocal<number>(projectKey(slug, "snippetScroll")) ?? 0;
+  snippetFilter = "all";
+  if (readLocal<string>(projectKey(slug, "snippetScope")) === "everything") snippetFilter = "everything";
+  try {
+    await refresh();
+    if (turn !== workspaceEpoch || current.slug !== slug || state.slug !== slug) return;
+    if (place && ["checklist","files","shared","snippets","settings","actions"].includes(place.tab)) {
+      const tab = place.tab as UiTab;
+      if (typeof place.milestone === "number" && (place.milestone===todoView || state.milestones.some(m => m.n === place.milestone))) {
+        viewing = place.milestone;
+        await refresh();
+      }
+      if (turn !== workspaceEpoch) return;
+      await restoreTab(place, tab, turn);
+    }
+    void syncMail();
+  } finally {
+    if (turn === workspaceEpoch) { restoring = false; watchReadingPlace(); }
+  }
+}
+window.addEventListener("pagehide", rememberPlace);
+document.addEventListener("visibilitychange", () => { if (document.hidden) rememberPlace(); });
+let scrollTimer = 0;
+window.addEventListener("scroll", () => {
+  if (restoring) return;
+  clearTimeout(scrollTimer);
+  scrollTimer = window.setTimeout(rememberPlace, 240);
+}, true);
+
 async function init() {
   try {
     const { invoke } = await import("@tauri-apps/api/core");
@@ -258,7 +513,7 @@ async function init() {
       current = list.find(p => p.ok && p.slug === previous) ?? list.find(p => p.ok) ?? list[0];
     }
     snippets = await invokeFn!("snippets_list") as Snippet[];
-    await refresh();
+    await resumeWorkspace();
     await pollJobsNotifications();
     void installDrops(() => uiTab === "shared" ? outgoingWorkspace() : null).catch(e => {
       setToast(String(e), "error"); render();
@@ -271,7 +526,10 @@ async function refresh() {
   loading = loadingLabel(current.name); render();
   if (invokeFn) {
     try {
-      state = await invokeFn("get_project_state", { slug: current.slug, milestone: viewing });
+      const slug = current.slug;
+      const fresh = await invokeFn("get_project_state", { slug, milestone: viewing });
+      if (current.slug !== slug) return;
+      state = fresh;
     } catch (e) { setToast(String(e), "error"); }
   } else state = demoState(current.slug);
   if (!state.tabs.some((t) => t.name === fileTab)) fileTab = state.tabs[0]?.name ?? "";
@@ -312,11 +570,26 @@ async function loadShared() {
     const entries = invokeFn ? await invokeFn("list_shared", { slug, folder }) : demoShared[folder];
     if (request !== sharedRequest || slug !== current.slug || uiTab !== "shared") return;
     sharedFiles = entries;
+    await syncMail();
   } catch (e) { if (request === sharedRequest) listNote = String(e); }
   if (request === sharedRequest) { loading = ""; render(); }
 }
 async function openTab(tab: UiTab) {
   if (!allowPreviewChange()) return;
+  if (tab === uiTab && !restoring) return;
+  rememberPlace();
+  const saved = readLocal<ReadingPlace>(projectKey(current.slug,"place/"+tab));
+  const turn = ++workspaceEpoch;
+  restoring = true;
+  try {
+    if (saved && saved.tab===tab) await restoreTab(saved,tab,turn);
+    else await displayTab(tab);
+  } finally {
+    if(turn===workspaceEpoch) { restoring=false; watchReadingPlace(); }
+  }
+}
+async function displayTab(tab: UiTab) {
+  folderQuery=""; mailFilter="All";
   if (uiTab === "shared") { sharedRequest++; loading = ""; }
   uiTab = tab; preview = null; previewCtx = null;
   if (tab === "shared") {
@@ -328,9 +601,23 @@ async function openTab(tab: UiTab) {
   render();
 }
 
+function finishTask(skip:boolean, args:Record<string,unknown>, demo:()=>string|null) {
+  if (!invokeFn) return act(skip ? "checklist_skip" : "checklist_done", args, demo);
+  const index=state.items.findIndex(item=>!item.done);
+  if(index>=0) return changeTask(skip?"skip":"toggle",index);
+}
+
 async function act(cmd: string, args: Record<string, unknown>, demo: () => string | null) {
   try {
-    if (invokeFn) state = await invokeFn(cmd, args);
+    if (invokeFn) {
+      const updated = await invokeFn(cmd, args);
+      if (cmd === "quick_capture" && typeof args.slug === "string") {
+        const key = projectKey(args.slug, "capture");
+        if (readLocal<string>(key) === args.text) writeLocal(key, null);
+      }
+      if (args.slug !== current.slug) return;
+      state = updated;
+    }
     else {
       const out = demo();
       if (out === null) { setToast("Nothing to do there."); render(); return; }
@@ -363,7 +650,7 @@ async function copyText(text: string) {
 async function showPreview(kind: "tab" | "shared", name: string) {
   const location = kind === "tab" ? fileTab : sharedFolder;
   if (kind === "shared") {
-    if (preview && dirtyPreview()
+    if (unsavedLocally && dirtyPreview()
         && !window.confirm("Discard unsaved edits?")) return;
     preview = null;
   }
@@ -380,7 +667,10 @@ async function showPreview(kind: "tab" | "shared", name: string) {
           editable: isTextName(name), image: null,
           note: demoText[name] ? "" : "Binary file — no text preview." };
     if (previewCtx !== requestCtx) return;
+    if (kind==="tab" && !restoring) recordDocument(documentRef(kind,name),"Recent");
     preview = result;
+    unsavedLocally = false;
+    recoverEditor();
   } catch (e) {
     if (previewCtx !== requestCtx) return;
     preview = { title: name, text: "", note: String(e), path: "", editable: false };
@@ -408,7 +698,7 @@ function closePreview(confirmUnsaved = true) {
   }
   if (!preview) return;
 
-  if (confirmUnsaved && dirtyPreview()
+  if (confirmUnsaved && unsavedLocally && dirtyPreview()
       && !window.confirm("Discard unsaved edits?")) return;
   preview = null; previewCtx = null; previewMode = "source";
   render();
@@ -455,8 +745,8 @@ function askMoveAttachments(files: string[]) {
 }
 
 async function moveShared(name: string, dest: SharedFolder, confirm = true, record = true, attachments: string[] = []) {
-  if (preview && dirtyPreview()) {
-    setToast("Save or cancel editing before moving a file.", "error"); render(); return;
+  if (preview && dirtyPreview() && previewCtx?.name === name) {
+    setToast("Save or discard the draft before moving this file.", "error"); render(); return;
   }
   if (record && !sharedMoveTargets(sharedFolder).includes(dest)) {
     setToast("Choose a valid destination for this folder.", "error"); render(); return;
@@ -493,6 +783,7 @@ async function moveShared(name: string, dest: SharedFolder, confirm = true, reco
       const entries = await invokeFn("move_shared", { slug, folder: from, name, dest, attachments });
       if (slug !== current.slug || from !== sharedFolder) return;
       sharedFiles = entries;
+      void syncMail();
     }
     else { demoMove("shared", from, dest, name); sharedFiles = demoShared[from]; }
     preview = null; previewCtx = null;
@@ -607,6 +898,202 @@ async function copyPath(kind: "tab" | "shared", name: string) {
   } catch (e) { setToast(String(e), "error"); render(); }
 }
 
+type DocumentRef = { slug:string; kind:"tab"|"shared"; folder:string; subdir:string; name:string };
+const todoView = 4294967295;
+let folderQuery = "";
+let mailFilter = "All";
+function documentRef(kind:DocumentRef["kind"], name:string):DocumentRef {
+  return {slug:current.slug,kind,folder:kind==="tab"?fileTab:sharedFolder,subdir:kind==="tab"?fileSubdir:"",name};
+}
+function bookmarks(group:string) {
+  return readLocal<DocumentRef[]>(projectKey(current.slug,group)) ?? [];
+}
+function sameDocument(a:DocumentRef,b:DocumentRef) {
+  return a.slug===b.slug && a.folder===b.folder && a.subdir===b.subdir && a.name===b.name && a.kind===b.kind;
+}
+function recordDocument(doc:DocumentRef,group:string) {
+  const entries=bookmarks(group);
+  const rest=entries.filter(d=>!sameDocument(d,doc));
+  if(group==="Recent" || entries.length===rest.length) rest.unshift(doc);
+  writeLocal(projectKey(doc.slug,group),group==="Recent"?rest.slice(0,10):rest);
+}
+function fileTools() {
+  const parts=fileSubdir.split("/").filter(Boolean);
+  return `<div class="chips docTools">
+    ${[fileTab,...parts].map((part,i)=>`<button class="chip" data-crumb="${i}">${esc(part)}</button>`).join(" / ")}
+    <input id="folderQuery" type="search" placeholder="Search this folder" aria-label="Search this folder" value="${esc(folderQuery)}">
+    ${["Pinned","Recent"].map(group=>`<button data-shelf="${group}">${group} (${bookmarks(group).length})</button>`).join("")}
+    </div>`;
+}
+function filteredFiles() {
+  return tabFiles.filter(f=>f.name.toLowerCase().includes(folderQuery.toLowerCase()));
+}
+function sharedRows() {
+  const entries=sharedFiles.filter(f=>{
+    if(mailFilter==="Drafts") return incomingFolder() && !!savedBrief(current.slug,f.name);
+    if(mailFilter==="Replied") return incomingFolder() && linksFor(f.name).length>0;
+    if(mailFilter==="Unread") return sharedFolder==="incoming" && !f.is_dir;
+    return true;
+  });
+  const draft=mailFilter==="Drafts" && sharedFolder==="outgoing" && savedBrief(current.slug);
+  if (draft) return '<button data-compose-draft>Resume outgoing draft</button>';
+  if (!entries.length && mailFilter!=="All") return '<p role="status">No matches in this folder.</p>';
+  return fileRows(entries,"shared");
+}
+function threadButtons(name:string) {
+  if(incomingFolder()) return linksFor(name).map(([folder,file])=>
+    `<button class="mini" data-thread="${esc(folder)}" data-message="${esc(file)}">↳ ${esc(file)}</button>`).join("");
+  return Object.entries(mail.replies).filter(([,links])=>links.some(([folder,file])=>folder===sharedFolder && file===name))
+    .map(([original])=>`<button class="mini" data-original="${esc(original)}">Original · ${esc(original)}</button>`).join("");
+}
+function documentActions(kind:DocumentRef["kind"],name:string) {
+  const pinned=kind==="tab" && bookmarks("Pinned").some(d=>sameDocument(d,documentRef(kind,name)));
+  return `<div class="docActions">
+    ${kind==="tab"?`<button class="mini" data-pin-doc="${esc(name)}" aria-pressed="${pinned}" aria-label="${pinned?"Unpin":"Pin"} ${esc(name)}">${pinned?"Unpin":"Pin"}</button>`:threadButtons(name)}
+    <button class="mini" data-add-doc="${esc(name)}" aria-label="Create task from ${esc(name)}">+ Task</button></div>`;
+}
+function taskTitle(text:string) { return text.replace(/ \[Open document\]\(aide-doc:[^)]+\)$/, ""); }
+function linkedTask(text:string) {
+  const match=text.match(/^(.*) \[Open document\]\(aide-doc:([^)]*)\)$/);
+  if(!match) return "";
+  return `<button class="mini" data-document="${esc(match[2])}">Open document</button>`;
+}
+function documentToken(doc:DocumentRef) {
+  return encodeURIComponent(JSON.stringify(doc)).replace(/\(/g,"%28").replace(/\)/g,"%29");
+}
+async function openDocument(doc:DocumentRef) {
+  if(!allowPreviewChange()) return;
+  const slug=current.slug;
+  try {
+    if(doc.slug!==slug || typeof doc.name!=="string" || typeof doc.subdir!=="string") throw Error("Document belongs to another project or link is invalid.");
+    const files=doc.kind==="tab";
+    if(files ? !state.tabs.some(t=>t.name===doc.folder && t.exists) : doc.kind!=="shared" || !isSharedFolder(doc.folder))
+      throw Error("The linked folder is unavailable.");
+    const sourceTab=uiTab;
+    const entries:FileEntry[]=invokeFn ? await invokeFn(files?"list_tab_files":"list_shared",files?
+      {slug,tab:doc.folder,subdir:doc.subdir}:{slug,folder:doc.folder}) : [];
+    if(slug!==current.slug) return;
+    if(uiTab!==sourceTab)return;
+    if(!entries.some(f=>!f.is_dir && f.name===doc.name)) throw Error("File moved or missing: "+doc.name);
+    rememberPlace();
+    folderQuery=""; mailFilter="All";
+    if(files) { fileTab=doc.folder; fileSubdir=doc.subdir; paneHidden=false; }
+    else if(isSharedFolder(doc.folder)) sharedFolder=doc.folder;
+    const tab:UiTab=files?"files":"shared";
+    await displayTab(tab);
+    if(current.slug===slug && (uiTab as UiTab)===tab && (files?fileTab===doc.folder && fileSubdir===doc.subdir:sharedFolder===doc.folder))
+      await showPreview(doc.kind,doc.name);
+  } catch(error) {
+    if(current.slug===slug){setToast(String(error)+" The task is preserved.","error");render();}
+  }
+}
+async function openOriginal(name:string) {
+  const slug=current.slug;
+  if(!invokeFn || !allowPreviewChange()) return;
+  try {
+    const matches:DocumentRef[]=[];
+    for(const folder of SHARED_FOLDERS.filter(f=>!f.startsWith("outgoing"))) {
+      const entries:FileEntry[]=await invokeFn("list_shared",{slug,folder});
+      if(slug!==current.slug)return;
+      if(entries.some(f=>!f.is_dir && f.name===name)) matches.push({slug,kind:"shared",folder,subdir:"",name});
+    }
+    if(matches.length===1) await openDocument(matches[0]);
+    else if(matches.length) documentShelf("Choose original",matches);
+    else {setToast("Original unavailable: "+name,"error");render();}
+  } catch(error){if(current.slug===slug){setToast(String(error),"error");render();}}
+}
+function bindDocuments() {
+  const query=app.querySelector<HTMLInputElement>("#folderQuery");
+  if(query) query.oninput=()=>{
+    folderQuery=query.value;
+    const pos=query.selectionStart;
+    render();
+    const next=app.querySelector<HTMLInputElement>("#folderQuery");
+    next?.focus({preventScroll:true});
+    next?.setSelectionRange(pos,pos);
+  };
+  app.querySelectorAll<HTMLButtonElement>("[data-crumb]").forEach(b=>b.onclick=()=>{
+    if(!allowPreviewChange())return;
+    fileSubdir=fileSubdir.split("/").slice(0,Number(b.dataset.crumb)).join("/");
+    folderQuery=""; void loadTabFiles();
+  });
+  app.querySelectorAll<HTMLButtonElement>("[data-shelf]").forEach(b=>b.onclick=()=>documentShelf(b.dataset.shelf!));
+  app.querySelectorAll<HTMLButtonElement>("[data-pin-doc]").forEach(b=>b.onclick=()=>{
+    recordDocument(documentRef("tab",b.dataset.pinDoc!),"Pinned");
+    render();
+    Array.from(app.querySelectorAll<HTMLButtonElement>("[data-pin-doc]")).find(x=>x.dataset.pinDoc===b.dataset.pinDoc)?.focus();
+  });
+  app.querySelectorAll<HTMLButtonElement>("[data-add-doc]").forEach(b=>b.onclick=()=>{
+    captureDocument(documentRef(uiTab==="files"?"tab":"shared",b.dataset.addDoc!));
+  });
+  app.querySelectorAll<HTMLButtonElement>("[data-mail-filter]").forEach(b=>b.onclick=()=>{
+    mailFilter=b.dataset.mailFilter!;
+    render();
+    app.querySelector<HTMLButtonElement>('[data-mail-filter][aria-pressed="true"]')?.focus();
+  });
+  app.querySelectorAll<HTMLButtonElement>("[data-thread]").forEach(b=>b.onclick=()=>{
+    void openDocument({...documentRef("shared",b.dataset.message!),folder:b.dataset.thread!});
+  });
+  app.querySelectorAll<HTMLButtonElement>("[data-original]").forEach(b=>b.onclick=()=>void openOriginal(b.dataset.original!));
+  const compose=app.querySelector<HTMLButtonElement>("[data-compose-draft]");
+  if(compose) compose.onclick=()=>newHandoff(outgoingWorkspace());
+  const tasks=app.querySelector<HTMLElement>(".taskList");
+  tasks?.addEventListener("click",event=>{
+    const button=(event.target as HTMLElement).closest<HTMLButtonElement>("[data-document]");
+    if(!button)return;
+    try {void openDocument(JSON.parse(decodeURIComponent(button.dataset.document!)));}
+    catch {setToast("Invalid document link. Task preserved.","error");render();}
+  });
+}
+
+function documentShelf(group:string,docs=bookmarks(group)) {
+  const dialog=document.createElement("dialog");
+  dialog.className="taskMenu";
+  const canRemove=group==="Pinned" || group==="Recent";
+  dialog.innerHTML=`<h2>${group}</h2><ul class="rows">${docs.map((doc,i)=>`<li><button class="linkBtn" data-saved-doc="${i}">${esc([doc.folder,doc.subdir,doc.name].filter(Boolean).join(" / "))}</button>
+    ${canRemove?`<button class="mini" data-forget="${i}">Remove</button>`:""}</li>`).join("") || "<li>No files yet</li>"}</ul><button>Close</button>`;
+  app.append(dialog);
+  dialog.onclose=()=>dialog.remove();
+  dialog.onclick=e=>{
+    const b=(e.target as HTMLElement).closest("button");
+    if(!b)return;
+    dialog.close();
+    if(b.dataset.savedDoc) void openDocument(docs[Number(b.dataset.savedDoc)]);
+    if(b.dataset.forget){
+      docs.splice(Number(b.dataset.forget),1);
+      writeLocal(projectKey(current.slug,group),docs);
+      render();
+    }
+  };
+  dialog.showModal();
+}
+function captureDocument(doc:DocumentRef) {
+  const dialog=document.createElement("dialog");
+  dialog.className="taskMenu";
+  dialog.innerHTML=`<form><label>Task in TODO.md<input required value="Review ${esc(doc.name)}"></label>
+    <p>${esc(doc.name)}</p><button type="submit">Create task</button> <button type="button">Cancel</button><output role="alert"></output></form>`;
+  app.append(dialog);
+  dialog.onclose=()=>dialog.remove();
+  dialog.querySelector<HTMLButtonElement>('[type="button"]')!.onclick=()=>dialog.close();
+  dialog.querySelector("form")!.onsubmit=async event=>{
+    event.preventDefault();
+    const title=dialog.querySelector("input")!.value.trim();
+    if(!title || !invokeFn || current.slug!==doc.slug) return;
+    const submit=dialog.querySelector<HTMLButtonElement>('[type="submit"]')!;
+    submit.disabled=true;
+    try {
+      const text=title+" [Open document](aide-doc:"+documentToken(doc)+")";
+      const result=await invokeFn("quick_capture",{slug:doc.slug,text});
+      dialog.close();
+      if(current.slug!==doc.slug)return;
+      if(viewing===null && result.source_label===state.source_label) state=result;
+      else if(viewing===todoView) await refresh();
+      setToast("Task saved in TODO.md · Capture","success"); render();
+    } catch(error){submit.disabled=false; dialog.querySelector("output")!.textContent=String(error);}
+  };
+  dialog.showModal();
+}
+
 function fileRows(files: FileEntry[], kind: "tab" | "shared"): string {
   if (kind === "shared" && !files.length && sharedFolder === "outgoing") return `<ul class="rows"><li class="emptyState">No files yet. Drop files here or choose + New.</li></ul>`;
   if (!files.length) return `<ul class="rows"><li class="emptyState">${esc(emptyState(kind === "shared" ? `shared-${sharedFolder}` : "files"))}</li></ul>`;
@@ -615,6 +1102,8 @@ function fileRows(files: FileEntry[], kind: "tab" | "shared"): string {
         data-ctx-kind="${kind}" data-ctx-name="${esc(f.name)}" data-ctx-size="${f.size}" data-ctx-dir="${f.is_dir}">
       ${kind === "tab" && thumbs[f.name] ? `<img class="thumb" src="${thumbs[f.name]}" alt="" />` : ""}
       <button class="linkBtn" ${f.is_dir && kind === "tab" ? `data-open-dir="${esc(f.name)}"` : `data-preview-kind="${kind}" data-preview-name="${esc(f.name)}"`}>${kind === "tab" ? "" : f.is_dir ? "▸ " : "· "}${esc(f.name)}</button>
+      ${kind === "shared" && incomingFolder() ? `<span class="muted" data-mail-state="${esc(f.name)}">${esc(mailLabel(f.name))}</span>` : ""}
+      ${f.is_dir?"":documentActions(kind,f.name)}
       <span class="muted">${f.is_dir ? "folder" : formatSize(f.size)}</span>
       ${kind === "shared" && activeLayout() === "modal" && !f.is_dir
         ? sharedMoveTargets(sharedFolder).map((d) =>
@@ -640,7 +1129,7 @@ function previewInnerHtml(): string {
     ? `<div class="imgWrap"><img class="previewImg" src="${preview.image}" alt="${esc(preview.title)}" /></div>`
     : editableMd
     ? `${markdownEditor(draftText, previewMode === "render")}
-       <div class="chips"><button id="saveBtn">Save (backup first)</button><span class="muted" id="draftState">${draftText !== preview.text ? "Unsaved changes" : ""}</span></div>`
+       <div class="chips"><button id="saveBtn">Save (backup first)</button><span class="muted" id="draftState">${draftText !== preview.text ? "Draft saved locally" : ""}</span></div>`
     : previewMode === "edit"
     ? `<textarea id="editor" class="editor" rows="16">${esc(preview.text)}</textarea>
        <div class="chips"><button id="saveBtn">Save (backup first)</button></div>`
@@ -652,9 +1141,11 @@ function previewInnerHtml(): string {
       <div><div class="label">${esc(preview.title)}</div>
       ${preview.path ? `<div class="muted previewPath">${esc(preview.path)}</div>` : ""}</div>
       <div class="chips previewBtns">
+        ${preview.editable ? `<button class="mini" id="discardLocalEdit" ${draftText === preview.text ? "hidden" : ""}>Discard draft</button>` : ""}
         ${preview.image ? "" : `${md ? modeBtn("render", "Render") : ""}${modeBtn("source", "Source")}`}
+        ${replyControls()}
         ${md && preview.editable && previewCtx.kind === "shared" && previewCtx.location === "outgoing" && !preview.note ? `<button class="mini" id="attachOutgoing">Attach file</button><input type="file" hidden multiple id="chooseAttachment" />` : ""}
-        ${previewCtx.kind === "shared" && previewCtx.location === sharedFolder && !preview.note ? sharedMoveTargets(sharedFolder).map(d =>
+        ${previewCtx.kind === "shared" && previewCtx.location === sharedFolder ? sharedMoveTargets(sharedFolder).map(d =>
           `<button class="mini" data-move-name="${esc(previewCtx!.name)}" data-move-dest="${d}">${moveLabel(d)}</button>`).join("") : ""}
         ${preview.editable && !editableMd ? modeBtn("edit", "Edit") : ""}
         ${preview.text ? `<button class="mini" id="copyAllBtn">Copy all</button>` : ""}
@@ -694,8 +1185,11 @@ function listWithPreviewHtml(listHtml: string): string {
   return `<div class="splitWrap"><div class="splitList">${listHtml}</div>${splitPreviewHtml()}</div>`;
 }
 
+function folderResults() {
+  return folderQuery && !filteredFiles().length ? "<p role=\"status\">No matches in this folder.</p>" : contactSheetHtml()+fileRows(filteredFiles(),"tab");
+}
 function contactSheetHtml(): string {
-  const imgs = tabFiles.filter((f) => !f.is_dir && thumbs[f.name]);
+  const imgs = filteredFiles().filter((f) => !f.is_dir && thumbs[f.name]);
   if (!imgs.length) return "";
   return `<div class="sheet">${imgs.map((f) => `
     <button class="sheetCell" data-preview-kind="tab" data-preview-name="${esc(f.name)}" title="${esc(f.name)}">
@@ -736,15 +1230,16 @@ function sharedWorkspace() {
     <nav class="folderRail" aria-label="Shared folders"><div class="chips">
       ${SHARED_FOLDERS.map(folder => `<button class="chip ${folder === sharedFolder ? "on" : ""}"
         data-shared="${folder}" aria-pressed="${folder === sharedFolder}"
-        ${sharedMoveTargets(sharedFolder).includes(folder) ? `data-drop="${folder}"` : ""}>${esc(sharedLabel(folder))}</button>`).join("")}
+        ${sharedMoveTargets(sharedFolder).includes(folder) ? `data-drop="${folder}"` : ""}>${esc(sharedLabel(folder))} ${folderBadge(folder)}</button>`).join("")}
     </div></nav>
     <div class="sharedCenter">
       <section class="mailList" ${outgoing ? 'id="outgoingList"' : ""}>
         <div class="fileHeading"><h2>${esc(sharedLabel(sharedFolder))}</h2>
-          ${outgoing ? '<button id="newHandoff">+ New</button>' : ""}</div>
+          ${outgoing ? `<button id="newHandoff">${savedBrief(current.slug) ? "Resume draft" : "+ New"}</button>` : ""}</div>
         ${outgoing ? '<div class="dropHint">Drop files here to copy to Outgoing</div>' : ""}
         ${listNote ? `<p class="status">${esc(listNote)}</p>` : ""}
-        <div class="mailRows" data-folder="${sharedFolder}">${fileRows(sharedFiles, "shared")}</div>
+        <div class="chips docTools">${(incomingFolder()?["All",...(sharedFolder==="incoming"?["Unread"]:[]),"Drafts","Replied"]:outgoing?["All","Drafts"]:["All"]).map(f=>`<button class="chip" data-mail-filter="${f}" aria-pressed="${f===mailFilter}">${f}</button>`).join("")}</div>
+        <div class="mailRows" data-folder="${sharedFolder}">${sharedRows()}</div>
         <div class="muted mailPath">${esc(state.shared_root ?? "Project root")}</div>
       </section>
       ${activeLayout() === "split" ? splitPreviewHtml() || '<aside class="preview previewPane"><h2>Preview</h2><p class="muted">Select a file to preview it here.</p></aside>' : ""}
@@ -756,11 +1251,12 @@ function outgoingWorkspace() {
   const slug = current.slug;
   const outgoing = uiTab === "shared" && sharedFolder === "outgoing";
   return {
-    slug, outgoing,
+    slug, outgoing, key: slug,
+    created: (filename: string, original?: string) => afterHandoff(slug, filename, original),
     async names() {
       if (!invokeFn) return demoShared.outgoing.map(f => f.name);
       const files = await invokeFn("list_shared", { slug, folder: "outgoing" }) as FileEntry[];
-      return files.map(f => f.name);
+      return [...files.map(f => f.name), ...Object.values(mail.replies).flat().map(([,file]) => file)];
     },
     async save(brief: object | null, attachments: object[]) {
       if (!invokeFn) throw new Error("Open AIDE desktop to save files.");
@@ -771,7 +1267,9 @@ function outgoingWorkspace() {
       }
     },
     message(message: string, failed: boolean) {
-      setToast(message, failed ? "error" : "success"); render();
+      if (slug !== current.slug) return;
+      if (message) setToast(message, failed ? "error" : "success");
+      render();
     }
   };
 }
@@ -792,15 +1290,149 @@ function wireOutgoing() {
     if (files.length) void receiveFiles(outgoingWorkspace(), files);
   };
 }
+interface TaskView { filter:string; query:string; top:number }
+function taskKey() { return projectKey(current.slug, "tasks/"+state.source_label); }
+function taskView() {
+  return readLocal<TaskView>(taskKey()) ?? { filter:"Open", query:"", top:0 };
+}
+let undoTaskKey = "";
+let movingTask: number | null = null;
+function taskRows(view:TaskView) {
+  const next = state.items.findIndex(t => !t.done);
+  let group = -1;
+  return state.items.map((item,index) => {
+    if (view.filter !== "All" && item.done !== (view.filter === "Completed")) return "";
+    if (!(taskTitle(item.text)+" "+(item.section ?? "")).toLowerCase().includes(view.query.toLowerCase())) return "";
+    const heading = group !== item.group && item.section ? `<li class="taskHeading"><strong>${esc(item.section)}</strong></li>` : "";
+    group = item.group ?? 0;
+    return `${heading}<li data-row="${index}" draggable="${!state.readonly_browse && !!invokeFn}" class="${item.done ? "doneItem" : ""} ${next===index?"taskNext":""}">
+      <label style="padding-inline-start:${Math.min(item.depth??0,20)}ch"><input type="checkbox" data-task="${index}" ${item.done?"checked":""}>
+      ${index===next?'<strong>NEXT</strong>':""}<span>${esc(taskTitle(item.text))}</span></label>${linkedTask(item.text)}
+      ${state.readonly_browse || !invokeFn ? "" : `<button class="mini" data-options="${index}" aria-label="Options for ${esc(taskTitle(item.text))}">⋯</button>`}</li>`;
+  }).join("") || '<li role="status">No matching tasks</li>';
+}
+function taskPanel() {
+  const view = taskView();
+  return `<div class="chips taskBar"><strong>${state.total-state.done} remaining</strong>
+    ${["Open","Completed","All"].map(f=>`<button class="chip" data-filter-task="${f}" aria-pressed="${view.filter===f}">${f}</button>`).join("")}
+    <input type="search" id="taskQuery" aria-label="Search tasks" placeholder="Search tasks" value="${esc(view.query)}">
+    ${undoTaskKey===taskKey()?'<button id="undoTask">Undo</button>':""}</div>
+    <ul class="rows taskList">${taskRows(view)}</ul>`;
+}
+async function changeTask(op:string,index:number,target:number|null=null,title="") {
+  if (!invokeFn || (state.readonly_browse && op !== "toggle" && op !== "undo")) return;
+  const key = taskKey();
+  const slug = current.slug;
+  const milestone = viewing;
+  const version = state.revision;
+  try {
+    const result = await invokeFn("task_change",{slug,milestone,source:state.source_label,version,op,index,target,title});
+    undoTaskKey = op==="undo" ? "" : key;
+    if (current.slug!==slug || viewing!==milestone) return;
+    state = result;
+    setToast("");
+  } catch(e) {
+    if (current.slug!==slug || viewing!==milestone) return;
+    setToast(String(e),"error");
+    await refresh();
+  }
+  render();
+  const list = app.querySelector(".taskList");
+  const focus = list?.querySelector<HTMLInputElement>(`[data-task="${index}"]`) ??
+    Array.from(list?.querySelectorAll<HTMLInputElement>("[data-task]") ?? []).find(b=>Number(b.dataset.task)>index) ??
+    list?.querySelector("input") ?? app.querySelector<HTMLInputElement>("#taskQuery");
+  focus?.focus({preventScroll:true});
+}
+function taskMenu(index:number) {
+  const item = state.items[index];
+  const dialog = document.createElement("dialog");
+  dialog.className="taskMenu";
+  dialog.innerHTML=`<form method="dialog"><label>Edit task<input required value="${esc(taskTitle(item.text))}"></label>
+    <div class="chips"><button value="edit">Save</button>
+    ${item.done?"":'<button value="next" formnovalidate>Make next</button><button value="defer" formnovalidate>Defer to end</button>'}
+    <button value="up" formnovalidate>Move up</button><button value="down" formnovalidate>Move down</button>
+    <button value="remove" formnovalidate>Remove</button><button value="" formnovalidate>Cancel</button></div></form>`;
+  app.append(dialog);
+  dialog.onclose=()=>{
+    const op=dialog.returnValue;
+    const title=dialog.querySelector("input")!.value + item.text.slice(taskTitle(item.text).length);
+    dialog.remove();
+    if (!op) return;
+    if (op==="up" || op==="down") {
+      const step=op==="up"?-1:1;
+      let target=index+step;
+      while(state.items[target] && (state.items[target].depth??0)>(item.depth??0)) target+=step;
+      void changeTask("move",index,target,title);
+    } else void changeTask(op,index,null,title);
+  };
+  dialog.showModal();
+}
+function bindTasks() {
+  const list=app.querySelector<HTMLElement>(".taskList");
+  if (!list) return;
+  const key=taskKey();
+  const view=taskView();
+  list.scrollTop=view.top;
+  list.onscroll=()=>{view.top=list.scrollTop; writeLocal(key,view);};
+  function updateRows() {
+    view.top=0;
+    writeLocal(key,view);
+    if (list) {list.innerHTML=taskRows(view); list.scrollTop=0;}
+  }
+  app.querySelectorAll<HTMLButtonElement>("[data-filter-task]").forEach(button=>button.onclick=()=>{
+    view.filter=button.dataset.filterTask!;
+    app.querySelectorAll("[data-filter-task]").forEach(b=>b.setAttribute("aria-pressed",String(b===button)));
+    updateRows();
+  });
+  const query=app.querySelector<HTMLInputElement>("#taskQuery")!;
+  query.oninput=()=>{view.query=query.value; updateRows();};
+  const undo=app.querySelector<HTMLButtonElement>("#undoTask");
+  if(undo) undo.onclick=()=>void changeTask("undo",0);
+  list.onchange=event=>{
+    const box=event.target as HTMLInputElement;
+    const index=Number(box.dataset.task);
+    if(invokeFn) void changeTask("toggle",index);
+    else void act("checklist_toggle",{},()=>{
+      const lines=demoMd.split("\n");
+      const line=parseChecklist(demoMd)[index].line;
+      lines[line]=lines[line].replace(/\[[ xX]?\]/,box.checked?"[x]":"[ ]");
+      return lines.join("\n");
+    });
+  };
+  const rowOf=(event:Event)=>(event.target as HTMLElement).closest<HTMLElement>("[data-row]");
+  list.onclick=e=>{
+    const button=(e.target as HTMLElement).closest<HTMLElement>("[data-options]");
+    if(button) taskMenu(Number(button.dataset.options));
+  };
+  list.oncontextmenu=e=>{
+    const row=rowOf(e);
+    if(row && !state.readonly_browse && invokeFn){e.preventDefault(); taskMenu(Number(row.dataset.row));}
+  };
+  list.ondragstart=e=>{
+    const row=rowOf(e);
+    if(row) {movingTask=Number(row.dataset.row); e.dataTransfer?.setData("text/plain",row.dataset.row!);}
+  };
+  list.ondragover=e=>{
+    if(movingTask===null) return;
+    e.preventDefault();
+    list.querySelector(".taskDrop")?.classList.remove("taskDrop");
+    rowOf(e)?.classList.add("taskDrop");
+  };
+  list.ondragend=()=>{movingTask=null; list.querySelector(".taskDrop")?.classList.remove("taskDrop");};
+  list.ondrop=e=>{
+    if(movingTask===null) return;
+    e.preventDefault();
+    const row=rowOf(e);
+    if(row) void changeTask("move",movingTask,Number(row.dataset.row));
+    movingTask=null;
+  };
+}
+
 function panelHtml(keep: { search: string }): string {
   switch (uiTab) {
     case "checklist": return `
       ${state.note ? `<p class="status">${esc(state.note)}</p>` : ""}
-      <p class="status">Standard folder: TODO.md ${state.todo_exists ? "✓" : "missing"} · AGENTS.md ${state.agents_exists ? "✓" : "missing"} · milestones ${state.milestones.length ? state.milestones.map((m) => m.label).join(" ") : "none"}</p>
-      <ul class="rows taskList">${state.items.map((i, index) => `<li class="${i.done ? "doneItem" : ""}">
-        <label><input type="checkbox" data-task="${index}" ${i.done ? "checked" : ""} ${state.readonly_browse ? "disabled" : ""} />
-          <span>${esc(i.text)}</span></label></li>`).join("") || `<li class="emptyState">${esc(emptyState("checklist"))}</li>`}</ul>
-      ${state.total > 0 && !state.next ? `<p class="status">${esc(emptyState("checklist-done"))}</p>` : ""}`;
+      ${taskPanel()}`;
     case "files": return `
       <div class="fileWorkspace"><nav class="folderRail" aria-label="Project folders">
       <div class="chips">${state.tabs.map((t) =>
@@ -809,8 +1441,8 @@ function panelHtml(keep: { search: string }): string {
       <section class="fileBrowser">
       ${fileSubdir ? `<div class="chips"><button class="chip" id="upDir">↑ Up</button><span class="muted">${esc(fileTab)} / ${esc(fileSubdir)}</span></div>` : ""}
       ${listNote ? `<p class="status">${esc(listNote)}</p>` : ""}
-      <div class="fileHeading"><h2>${esc(fileSubdir || fileTab)}</h2><span class="muted">Double-click to open</span></div>
-      ${listWithPreviewHtml(`<div class="fileColumns"><strong>Name</strong><strong>Size</strong></div>${contactSheetHtml()}${fileRows(tabFiles, "tab")}`)}
+      ${fileTools()}
+      ${listWithPreviewHtml(`<div class="fileColumns"><strong>Name</strong><strong>Size</strong></div><div id="folderResults">${folderResults()}</div>`)}
       <p class="status">Drag to a folder or right-click for file actions.</p></section></div>`;
     case "snippets": return snippetWorkspace();
     case "actions": return `
@@ -984,26 +1616,70 @@ function openJobForm(kind: "action" | "housekeeping") {
   dialog.showModal();
 }
 
+function updateBackgroundStatus() {
+  const now = app.querySelector(".headerNow");
+  if (now) now.innerHTML = `<span class="label">NOW</span> ${esc(nowText(jobs))}`;
+  const bell = app.querySelector("#bellBtn");
+  const unread = unreadCount(notifications);
+  if (bell) bell.innerHTML = `Notifications${unread ? ` <span class="badge bellBadge">${unread}</span>` : ""}`;
+  const actionTab = app.querySelector("[data-uitab=actions]");
+  const running = runningJobs(jobs).length;
+  if (actionTab) actionTab.innerHTML = `Actions${running ? ` <span class="badge">${running} running</span>` : ""}`;
+  const panel = app.querySelector(".jobColumn");
+  if (uiTab === "actions" && panel) {
+    const template = document.createElement("template");
+    template.innerHTML = panelHtml({ search: "" });
+    const next = template.content.querySelector(".jobColumn")!;
+    const rows = panel.querySelector(":scope > .rows,:scope > .muted");
+    const updated = next.querySelector(":scope > .rows,:scope > .muted");
+    if (rows && updated && rows.outerHTML !== updated.outerHTML) {
+      const scroll = rows.scrollTop;
+      const focused = document.activeElement as HTMLElement | null;
+      const oldButtons = new Map(Array.from(rows.querySelectorAll<HTMLButtonElement>("[data-job-log]"), b => [b.dataset.jobLog, b] as const));
+      updated.querySelectorAll<HTMLButtonElement>("[data-job-log]").forEach(b => {
+        const existing = oldButtons.get(b.dataset.jobLog);
+        if (existing) b.replaceWith(existing);
+        else b.onclick = () => { const j = jobs.find(job => job.id === b.dataset.jobLog); if (j) void openLog(j); };
+      });
+      rows.replaceWith(updated);
+      updated.scrollTop = scroll;
+      if (focused && updated.contains(focused)) focused.focus({ preventScroll: true });
+    }
+    app.querySelectorAll<HTMLButtonElement>("[data-deploy-run]").forEach(b =>
+      b.disabled = !deployReady(dryRunDone, b.dataset.deployRun!));
+  }
+  if (toast && !app.querySelector(".toast")) {
+    const note = document.createElement("p");
+    note.className = "toast toast-" + toast.kind;
+    note.setAttribute("role", "status");
+    note.textContent = toast.text;
+    const dismiss = document.createElement("button");
+    dismiss.className = "mini"; dismiss.textContent = "×"; dismiss.setAttribute("aria-label", "Dismiss");
+    dismiss.onclick = () => { setToast(""); note.remove(); };
+    note.append(" ", dismiss);
+    app.querySelector(".pinned")?.append(note);
+  }
+}
+
 async function pollJobsNotifications() {
   if (!invokeFn) return;
   try {
     const revision = notificationRevision;
+    const slug = current.slug;
     const [nextJobs, nextNotes] = await Promise.all([
       invokeFn("list_jobs", { slug: current.slug }) as Promise<JobInfo[]>,
       invokeFn("notifications_poll", { slug: current.slug }) as Promise<NotificationInfo[]>,
     ]);
-    if (revision !== notificationRevision) return;
+    if (revision !== notificationRevision || slug !== current.slug) return;
     const doneToast = finishedToast(jobs, nextJobs);
     for (const j of nextJobs)
       if (j.status === "done" && j.label.endsWith(" (dry-run)"))
         dryRunDone[j.label.slice(0, -" (dry-run)".length)] = true;
     const changed = JSON.stringify([nextJobs, nextNotes]) !== JSON.stringify([jobs, notifications]);
     jobs = nextJobs; notifications = nextNotes;
-    if (doneToast) setToast(doneToast, "success");
-    const ae = document.activeElement as HTMLElement | null;
-    const typing = ae && (ae.tagName === "TEXTAREA" ||
-      (ae.tagName === "INPUT" && !["capture", "snipSearch"].includes(ae.id)));
-    if (changed && !typing && !ae?.isContentEditable && !dirtyPreview() && previewMode !== "edit") render();
+    if (doneToast && !toast && !preference("quiet")) setToast(doneToast, "success");
+    if (changed) updateBackgroundStatus();
+    if (changed || uiTab === "shared") void syncMail();
   } catch { /* poll is best-effort; next tick retries */ }
 }
 
@@ -1016,7 +1692,7 @@ function demoJob(label: string, onDone?: () => void) {
     job.status = "done"; job.detail = "demo";
     notifications = [{ id: `n${Date.now()}`, kind: "job", title: `${label}: done`,
       body: "demo", read: false, created_label: localStamp() }, ...notifications];
-    setToast(`${label}: done. Log ${job.log_name}`, "success");
+    if (!preference("quiet")) setToast(`${label}: done. Log ${job.log_name}`, "success");
     onDone?.(); render();
   }, 800);
 }
@@ -1058,6 +1734,8 @@ async function openLog(job: JobInfo) {
 
 function nextSummary(task: string) {
   if (task.length <= 95) return esc(task);
+  const key = projectKey(current.slug, "next");
+  expandedTask = readLocal<string>(key) === task ? task : "";
   const parts = task.split(/\s+—\s+|\n/);
   const action = parts.find(part => /^(check|run|open|review|verify)\s/i.test(part));
   const title = action ? action.split(/\.\s+/)[0] : parts[0];
@@ -1066,13 +1744,18 @@ function nextSummary(task: string) {
 }
 
 function render() {
+  const oldPane = app.querySelector<HTMLElement>(".previewPane,.modalCard");
+  const oldPaneKey = oldPane?.dataset.reader;
   const previousList = app.querySelector(".snippetList");
   if (previousList && snippetProject === current.slug) snippetScroll = previousList.scrollTop;
+  const activeEditor = app.querySelector<HTMLTextAreaElement>("#editor:focus");
+  const oldEditorKey = activeEditor?.dataset.documentKey;
   const oldMail = app.querySelector<HTMLElement>(".mailRows");
   const mailScroll = oldMail?.dataset.folder === sharedFolder ? oldMail.scrollTop : 0;
   const fileScroll = app.querySelector(".fileBrowser .splitList")?.scrollTop ?? 0;
+  const paneScroll = app.querySelector(".previewPane,.modalCard")?.scrollTop ?? 0;
   const keep = {
-    capture: document.querySelector<HTMLInputElement>("#capture")?.value ?? "",
+    capture: readLocal<string>(projectKey(current.slug, "capture")) ?? "",
     search: document.querySelector<HTMLInputElement>("#snipSearch")?.value ?? "",
     editor: previewMode === "edit"
       ? document.querySelector<HTMLTextAreaElement>("#editor")?.value ?? null : null,
@@ -1080,7 +1763,7 @@ function render() {
   const tabBtn = (id: UiTab, label: string, badge = "") =>
     `<button role="tab" aria-selected="${uiTab === id}" class="tabBtn ${uiTab === id ? "on" : ""}" data-uitab="${id}">${label}${badge ? ` <span class="badge">${badge}</span>` : ""}</button>`;
   app.innerHTML = `
-  <div class="pinned">
+  <div class="pinned ${preference("focus")?"focused":""}">
   <header>
     <img class="logo" src="/logo.png" alt="AIDE" />
     <strong class="srOnly">AIDE</strong>
@@ -1090,16 +1773,20 @@ function render() {
       <option value="+new" ${invokeFn ? "" : "disabled"}>+ New project</option>
     </select>
     ${state.milestones.length ? `<select id="milestone" aria-label="Milestone">
+      <option value="${todoView}" ${viewing===todoView?"selected":""}>TODO.md</option>
       <option value="" ${viewing === null ? "selected" : ""}>Current${state.current_milestone ? ` (M${state.current_milestone})` : ""}</option>
       ${state.milestones.map((m) => `<option value="${m.n}" ${viewing === m.n ? "selected" : ""}>${m.label}${m.current ? " · current" : ""}</option>`).join("")}
     </select>` : `<button id="addMilestones">+ Add milestones</button>`}
     <div class="headerNow"><span class="label">NOW</span> ${esc(nowText(jobs))}</div>
+    <button id="focusMode" aria-pressed="${preference("focus")}">${preference("focus")?"Exit focus":"Focus"}</button>
+    <button id="resumeNote" aria-expanded="${!!readLocal<string>(projectKey(current.slug,"leftOff"))}">Where I left off</button>
     <span class="timer" id="timer" title="Session">00:00</span>
     <button id="bellBtn" aria-label="Notifications" aria-expanded="${bellOpen}">Notifications${unreadCount(notifications) ? ` <span class="badge bellBadge">${unreadCount(notifications)}</span>` : ""}</button>
   </header>
   ${bellOpen ? `<section class="bellPanel" aria-label="Notifications">
     <div class="chips"><strong>Notifications</strong>
       <button class="mini" id="markReadBtn">Mark all read</button>
+      <label><input type="checkbox" id="quietMode" ${preference("quiet")?"checked":""}> Quiet job alerts</label>
       <button class="mini" id="clearNotesBtn" ${notifications.length ? "" : "disabled"}>Clear</button>
       <button class="mini" id="closeBellBtn">Close \u2715</button></div>
     <ul class="rows">${notifications.map((n) => `<li tabindex="0" class="${n.read ? "doneItem" : ""}">
@@ -1109,13 +1796,14 @@ function render() {
   </section>` : ""}
   <section class="strip">
 
-    <div class="next"><div class="label">NEXT · ${state.done}/${state.total} · ${esc(state.source_label)}${state.readonly_browse ? " · read-only browse" : ""}</div>
-    <div class="nextText">${nextSummary(state.next ?? "All clear")}</div></div>
+    <div class="next"><div class="label">NEXT · ${state.done}/${state.total} · ${esc(state.source_label)}${state.readonly_browse ? " · checkboxes only" : ""}</div>
+    <div class="nextText">${preference("focus") && state.next ? compactNext(taskTitle(state.next)) : nextSummary(taskTitle(state.next ?? "All clear"))}</div></div>
     <div class="btns">
       <button id="doneBtn" title="Done (Alt+D)" ${!state.next || state.readonly_browse ? "disabled" : ""}>✓ Done</button>
       <button id="skipBtn" title="Skip (Alt+S)" ${!state.next || state.readonly_browse ? "disabled" : ""}>Skip ↓</button>
     </div>
   </section>
+  <div id="leftOffRow" hidden><label>Where I left off <textarea id="leftOffText" rows="2">${esc(readLocal<string>(projectKey(current.slug,"leftOff"))??"")}</textarea></label><button id="clearLeft">Clear</button><button id="hideLeft">Close</button></div>
   <div class="captureRow">
     <input id="capture" placeholder="Quick capture → TODO.md (Enter · Ctrl+K)" value="${esc(keep.capture)}" />
     <button id="captureBtn">Capture</button>
@@ -1129,7 +1817,7 @@ function render() {
     ${tabBtn("files", "Files")}
     ${tabBtn("snippets", "Snippets", String(availableSnippets().length))}
 
-    ${tabBtn("shared", "Shared")}
+    ${tabBtn("shared", "Shared", mail.incoming ? String(mail.incoming) : "")}
     ${tabBtn("actions", "Actions", runningJobs(jobs).length ? `${runningJobs(jobs).length} running` : "")}
     ${tabBtn("settings", "Settings")}
   </nav>
@@ -1142,13 +1830,31 @@ function render() {
   tick();
   if (preview && previewCtx && app.querySelector("#editor")) {
     const doc = preview;
-    const markdown = isMarkdownName(previewCtx.name);
-    const content = markdown ? previewDrafts.get(doc) ?? doc.text : keep.editor ?? doc.text;
+    const content = previewDrafts.get(doc) ?? doc.text;
+    const key = localEditKey();
     bindMarkdownEditor(app, content, text => {
       if (text === doc.text) previewDrafts.delete(doc); else previewDrafts.set(doc, text);
       const status = app.querySelector("#draftState");
-      if (status) status.textContent = text === doc.text ? "" : "Unsaved changes";
+      unsavedLocally = !writeLocal(key, text === doc.text ? null : { saved: doc.text, draft: text });
+      if (status) status.textContent = unsavedLocally ? "Draft storage full. Save before leaving." : text === doc.text ? "" : "Draft saved locally";
+      const reset = app.querySelector<HTMLButtonElement>("#discardLocalEdit");
+      if (reset) reset.hidden = text === doc.text;
     });
+  }
+  const source = app.querySelector<HTMLTextAreaElement>("#editor");
+  if (source && !source.hidden) {
+    source.dataset.documentKey = localEditKey();
+    if (activeEditor && oldEditorKey && oldEditorKey === source.dataset.documentKey && !previewJustOpened) {
+      source.focus({ preventScroll: true });
+      source.setSelectionRange(activeEditor.selectionStart, activeEditor.selectionEnd);
+      source.scrollTop = activeEditor.scrollTop;
+      source.scrollLeft = activeEditor.scrollLeft;
+    }
+  }
+  const readingPane = app.querySelector<HTMLElement>(".previewPane,.modalCard");
+  if (readingPane && previewCtx) {
+    readingPane.dataset.reader = localEditKey();
+    if (oldPaneKey === readingPane.dataset.reader) readingPane.scrollTop = paneScroll;
   }
   if (previewJustOpened) {
     previewJustOpened = false;
@@ -1157,6 +1863,7 @@ function render() {
   document.querySelector<HTMLSelectElement>("#picker")!.onchange = (e) => {
     const picker = e.target as HTMLSelectElement;
     if (!allowPreviewChange()) { picker.value = current.slug; return; }
+    rememberPlace();
     if (picker.value === "+new" || picker.value === "+existing") {
       const importing = picker.value === "+existing";
       picker.value = current.slug;
@@ -1166,11 +1873,11 @@ function render() {
           const project = projects.find(p => p.slug === slug);
           if (!project) throw new Error("Project saved. Reopen AIDE to refresh the project list.");
           sharedFolder = "incoming"; sharedFiles = []; lastUndo = null;
+          rememberPlace();
           current = project;
           rememberProject();
           viewing = null; fileTab = ""; fileSubdir = ""; dryRunDone = {}; logView = null; jobs = [];
-          await openTab("checklist");
-          await refresh();
+          await resumeWorkspace();
           await pollJobsNotifications();
         } catch (err) { setToast(String(err), "error"); render(); }
       }, importing);
@@ -1182,7 +1889,7 @@ function render() {
     current = projects.find((p) => p.slug === (e.target as HTMLSelectElement).value) ?? current;
     rememberProject();
     viewing = null; preview = null; previewCtx = null; fileSubdir = ""; dryRunDone = {}; logView = null; jobs = [];
-    refresh().then(() => { if (uiTab === "files") loadTabFiles(); if (uiTab === "shared") loadShared(); pollJobsNotifications(); });
+    void resumeWorkspace().then(pollJobsNotifications);
   };
   const addMilestones = app.querySelector<HTMLButtonElement>("#addMilestones");
   if (addMilestones) addMilestones.onclick = () => {
@@ -1216,34 +1923,60 @@ function render() {
     viewing = v === "" ? null : parseInt(v, 10); refresh();
   };
   document.querySelector<HTMLButtonElement>("#doneBtn")!.onclick = () =>
-    act("checklist_done", { slug: current.slug, milestone: viewing }, () => applyDone(demoMd));
+    finishTask(false, { slug: current.slug, milestone: viewing }, () => applyDone(demoMd));
   document.querySelector<HTMLButtonElement>("#skipBtn")!.onclick = () =>
-    act("checklist_skip", { slug: current.slug, milestone: viewing }, () => applySkip(demoMd));
-  app.querySelectorAll<HTMLInputElement>("[data-task]").forEach((box) => {
-    box.onchange = async () => {
-      const index = Number(box.dataset.task);
-      const { text, done } = state.items[index];
-      const list = box.closest("ul")!;
-      const scroll = list.scrollTop;
-      list.querySelectorAll("input").forEach(input => input.disabled = true);
-      await act("checklist_toggle", { slug: current.slug, milestone: viewing, index, expected: text, done }, () => {
-        const lines = demoMd.split("\n");
-        const { line } = parseChecklist(demoMd)[index];
-        lines[line] = lines[line].replace(/\[[ xX]?\]/, done ? "[ ]" : "[x]");
-        return lines.join("\n");
-      });
-      const updated = app.querySelector<HTMLInputElement>(`[data-task="${index}"]`);
-      if (updated) {
-        updated.closest("ul")!.scrollTop = scroll;
-        updated.focus({ preventScroll: true });
-      }
-    };
+    finishTask(true, { slug: current.slug, milestone: viewing }, () => applySkip(demoMd));
+  bindTasks();
+  const pinned = app.querySelector<HTMLElement>(".pinned")!;
+  const focusMode = app.querySelector<HTMLButtonElement>("#focusMode")!;
+  focusMode.onclick=()=>{
+    const active = !preference("focus");
+    writeLocal(projectKey(current.slug,"focus"),active);
+    pinned.classList.toggle("focused",active);
+    focusMode.textContent=active?"Exit focus":"Focus";
+    focusMode.setAttribute("aria-pressed",String(active));
+    const next=pinned.querySelector<HTMLElement>(".nextText")!;
+    next.innerHTML=active && state.next ? compactNext(taskTitle(state.next)) : nextSummary(taskTitle(state.next ?? "All clear"));
+  };
+  const quiet=app.querySelector<HTMLInputElement>("#quietMode");
+  if(quiet) quiet.onchange=()=>{writeLocal(projectKey(current.slug,"quiet"),quiet.checked);};
+  const noteKey=projectKey(current.slug,"leftOff");
+  const noteButton=app.querySelector<HTMLButtonElement>("#resumeNote")!;
+  const noteRow=app.querySelector<HTMLElement>("#leftOffRow")!;
+  const noteField=app.querySelector<HTMLTextAreaElement>("#leftOffText")!;
+  function showNote(show:boolean) {
+    noteRow.hidden=!show;
+    noteButton.setAttribute("aria-expanded",String(show));
+    if(show) noteField.focus();
+    else noteButton.focus();
+  }
+  noteRow.hidden=!noteVisible;
+  noteButton.setAttribute("aria-expanded",String(noteVisible));
+  noteButton.onclick=()=>{noteVisible=noteRow.hidden; showNote(noteVisible);};
+  noteField.oninput=()=>{
+    if(!writeLocal(noteKey,noteField.value||null)) noteField.setCustomValidity("Unable to save locally.");
+    else noteField.setCustomValidity("");
+    if(!noteField.validity.valid) noteField.reportValidity();
+  };
+  app.querySelector<HTMLButtonElement>("#clearLeft")!.onclick=()=>{
+    noteField.value="";
+    writeLocal(noteKey,null);
+    noteField.focus();
+  };
+  app.querySelector<HTMLButtonElement>("#hideLeft")!.onclick=()=>{noteVisible=false; showNote(false);};
+  noteField.onkeydown=e=>{if(e.key==="Escape"){e.stopPropagation(); noteVisible=false; showNote(false);}};
+  pinned.querySelector(".captureRow")!.addEventListener("focusout",()=>{
+    requestAnimationFrame(()=>{if(!pinned.querySelector(".captureRow :focus")) pinned.classList.remove("showCapture");});
   });
   const capture = document.querySelector<HTMLInputElement>("#capture")!;
+  const captureKey = projectKey(current.slug, "capture");
+  capture.value = readLocal<string>(captureKey) ?? "";
+  capture.oninput = () => writeLocal(captureKey, capture.value || null);
   const doCapture = () => {
     const text = capture.value;
     if (!text.trim()) return;
     capture.value = "";
+    if (!invokeFn) writeLocal(captureKey, null);
     act("quick_capture", { slug: current.slug, text }, () => applyCapture(demoMd, text));
   };
   document.querySelector<HTMLButtonElement>("#captureBtn")!.onclick = doCapture;
@@ -1251,8 +1984,11 @@ function render() {
   app.querySelectorAll<HTMLButtonElement>("[data-uitab]").forEach((b) =>
     b.onclick = () => openTab(b.dataset.uitab as UiTab));
   app.querySelectorAll<HTMLButtonElement>("[data-filetab]").forEach((b) =>
-    b.onclick = () => { if (!allowPreviewChange()) return; fileTab = b.dataset.filetab!; fileSubdir = ""; loadTabFiles(); });
+    b.onclick = () => { if (!allowPreviewChange()) return; folderQuery=""; fileTab = b.dataset.filetab!; fileSubdir = ""; loadTabFiles(); });
+  bindDocuments();
   wireOutgoing();
+  wireReplies();
+  rememberPlace();
   const mailRows = app.querySelector<HTMLElement>(".mailRows");
   if (mailRows) {
     mailRows.scrollTop = mailScroll;
@@ -1264,14 +2000,14 @@ function render() {
   }
   app.querySelectorAll<HTMLButtonElement>("[data-shared]").forEach((b) =>
     b.onclick = () => {
-      if (preview && dirtyPreview()
+      if (unsavedLocally && dirtyPreview()
           && !window.confirm("Discard unsaved edits?")) return;
-      sharedFolder = b.dataset.shared as SharedFolder; loadShared();
+      mailFilter="All"; sharedFolder = b.dataset.shared as SharedFolder; loadShared();
     });
   app.querySelectorAll<HTMLButtonElement>("[data-open-dir]").forEach((b) =>
-    b.onclick = () => { if (!allowPreviewChange()) return; fileSubdir = joinSubdir(fileSubdir, b.dataset.openDir!); loadTabFiles(); });
+    b.onclick = () => { if (!allowPreviewChange()) return; folderQuery=""; fileSubdir = joinSubdir(fileSubdir, b.dataset.openDir!); loadTabFiles(); });
   const upDir = document.querySelector<HTMLButtonElement>("#upDir");
-  if (upDir) upDir.onclick = () => { if (!allowPreviewChange()) return; fileSubdir = parentSubdir(fileSubdir); loadTabFiles(); };
+  if (upDir) upDir.onclick = () => { if (!allowPreviewChange()) return; folderQuery=""; fileSubdir = parentSubdir(fileSubdir); loadTabFiles(); };
   app.querySelectorAll<HTMLButtonElement>("[data-preview-name]").forEach((b) =>
     b.onclick = (event) => {
       const name = b.dataset.previewName!;
@@ -1287,7 +2023,7 @@ function render() {
           return;
         }
 
-        if (preview && dirtyPreview()
+        if (unsavedLocally && dirtyPreview()
             && !window.confirm("Discard unsaved edits?")) return;
         fileModal = modal;
         if (!modal) paneHidden = false;
@@ -1299,7 +2035,10 @@ function render() {
     });
   const taskDetails = app.querySelector<HTMLDetailsElement>("#taskDetails");
   if (taskDetails) taskDetails.ontoggle = () => {
-    if (taskDetails.isConnected) expandedTask = taskDetails.open ? state.next ?? "" : "";
+    if (taskDetails.isConnected) {
+      expandedTask = taskDetails.open ? state.next ?? "" : "";
+      writeLocal(projectKey(current.slug, "next"), expandedTask);
+    }
   };
   const fileList = app.querySelector<HTMLElement>(".fileBrowser .splitList");
   if (fileList) fileList.scrollTop = fileScroll;
@@ -1384,7 +2123,7 @@ function render() {
   const undoBtn = document.querySelector<HTMLButtonElement>("#undoBtn");
   if (undoBtn) undoBtn.onclick = () => executeUndo();
   const toastClose = document.querySelector<HTMLButtonElement>("#toastClose");
-  if (toastClose) toastClose.onclick = () => { setToast(""); lastUndo = null; render(); };
+  if (toastClose) toastClose.onclick = () => { setToast(""); lastUndo = null; toastClose.closest(".toast")?.remove(); };
   const setup = app.querySelector<HTMLButtonElement>("#setupLayout");
   if (setup) setup.onclick = async () => {
     if (!invokeFn || !window.confirm(`Set up ${current.name}? Create missing root files and folders and keep existing milestone folders in place. Also create handoff folders in ${state.shared_root ?? "the project root"}.`)) return;
@@ -1478,9 +2217,17 @@ function render() {
   if (backdrop) backdrop.onclick = (e) => { if (e.target === backdrop) closePreview(); };
   const openAgents = document.querySelector<HTMLButtonElement>("#openAgentsBtn");
   if (openAgents) openAgents.onclick = () => showAgentsPreview();
+  const discard = app.querySelector<HTMLButtonElement>("#discardLocalEdit");
+  if (discard && preview) discard.onclick = () => {
+    if (!preview || !window.confirm("Discard this local draft and return to the saved file?")) return;
+    if (!writeLocal(localEditKey(), null)) { setToast("Cannot discard the saved draft.", "error"); render(); return; }
+    previewDrafts.delete(preview);
+    unsavedLocally = false; render();
+  };
   const saveBtn = document.querySelector<HTMLButtonElement>("#saveBtn");
   if (saveBtn && previewCtx) saveBtn.onclick = async () => {
     const text = editorValue() ?? preview?.text ?? document.querySelector<HTMLTextAreaElement>("#editor")!.value;
+    const editingKey = localEditKey();
     if (saveBtn.disabled) return;
     saveBtn.disabled = true;
     const ctx = previewCtx!;
@@ -1491,7 +2238,13 @@ function render() {
         if (previewCtx !== ctx) return;
         const latest = editorValue();
         preview = saved;
-        if (latest !== null && latest !== text) previewDrafts.set(saved, latest);
+        if (latest !== null && latest !== text) {
+          previewDrafts.set(saved, latest);
+          unsavedLocally = !writeLocal(editingKey, { saved: text, draft: latest });
+        } else {
+          writeLocal(editingKey, null);
+          unsavedLocally = false;
+        }
       }
       else {
         demoText[ctx.name] = text;
@@ -1705,12 +2458,12 @@ document.addEventListener("keydown", (e) => {
   switch (a.type) {
     case "tab": openTab(a.tab); break;
     case "settings": openTab("settings"); break;
-    case "focus-capture": document.querySelector<HTMLInputElement>("#capture")?.focus(); break;
+    case "focus-capture": openCapture(); break;
     case "refresh": refresh(); break;
     case "done": if (state.next && !state.readonly_browse)
-      act("checklist_done", { slug: current.slug, milestone: viewing }, () => applyDone(demoMd)); break;
+      finishTask(false, { slug: current.slug, milestone: viewing }, () => applyDone(demoMd)); break;
     case "skip": if (state.next && !state.readonly_browse)
-      act("checklist_skip", { slug: current.slug, milestone: viewing }, () => applySkip(demoMd)); break;
+      finishTask(true, { slug: current.slug, milestone: viewing }, () => applySkip(demoMd)); break;
   }
 });
 document.addEventListener("click", (e) => {

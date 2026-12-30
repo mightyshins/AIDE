@@ -246,6 +246,10 @@ fn spawn_job<F>(slug: &str, label: &str, stamp: Option<String>, notify_done: boo
     -> Result<JobInfo, String>
 where F: FnOnce(&Path) -> (bool, String) + Send + 'static {
     let stamp = stamp_or_utc(stamp);
+    let mut active = JOBS.lock().map_err(|_| "Job registry unavailable")?;
+    if active.iter().any(|j| j.slug == slug && j.status == "running" && j.label.trim_end_matches(" (dry-run)") == label.trim_end_matches(" (dry-run)")) {
+        return Err(format!("{label} is already running."));
+    }
     let (path, log_name) = log_path(slug, label, &stamp)?;
     append_log(&path, &format!("{label} · started {}", utc_label(epoch_secs())));
     let job = JobInfo {
@@ -253,7 +257,8 @@ where F: FnOnce(&Path) -> (bool, String) + Send + 'static {
         slug: slug.into(), label: label.into(), status: "running".into(),
         log_name: log_name.clone(), started_label: stamp, detail: String::new(),
     };
-    if let Ok(mut jobs) = JOBS.lock() { jobs.push(job.clone()); }
+    active.push(job.clone());
+    drop(active);
     let id = job.id.clone();
     let (slug2, label2) = (slug.to_string(), label.to_string());
     std::thread::spawn(move || {

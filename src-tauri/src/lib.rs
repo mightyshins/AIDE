@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 struct ProjectInfo { slug: String, name: String, ok: bool, warnings: Vec<String>, errors: Vec<String> }
 
 #[derive(Serialize, Clone)]
-struct Item { text: String, done: bool }
+struct Item { text: String, done: bool, section: String, group: usize, depth: usize, line: usize }
 
 #[derive(Serialize, Clone)]
 struct MilestoneInfo { n: u32, label: String, current: bool }
@@ -31,7 +31,7 @@ struct ProjectState {
     todo_exists: bool, agents_exists: bool, agents_preview: String,
     milestones: Vec<MilestoneInfo>, current_milestone: Option<u32>,
     viewing_milestone: Option<u32>, readonly_browse: bool,
-    source_label: String, items: Vec<Item>,
+    revision: String, source_label: String, items: Vec<Item>,
     next: Option<String>, done: usize, total: usize, note: String,
     tabs: Vec<TabInfo>, shared_root: Option<String>,
     actions: Vec<ActionInfo>, deploys: Vec<DeployInfo>, housekeeping: Vec<HousekeepingInfo>,
@@ -229,6 +229,8 @@ fn current_milestone(cfg: &Config, root: &Path) -> Option<u32> {
 fn checklist_path(cfg: &Config, viewing: Option<u32>) -> (PathBuf, String, bool) {
     let root = PathBuf::from(&cfg.project.root);
     let current = current_milestone(cfg, &root);
+    // The picker reserves u32::MAX for the project TODO alongside numbered milestones.
+    if viewing == Some(u32::MAX) { return (root.join("TODO.md"), "TODO.md".into(), false); }
     if let Some(n) = viewing {
         let p = root.join(milestone_dir(&root)).join(format!("M{n}.md"));
         let readonly = Some(n) != current;
@@ -251,10 +253,12 @@ fn project_state(cfg: &Config, viewing: Option<u32>) -> ProjectState {
     let current = current_milestone(cfg, &root);
     let (path, label, readonly) = checklist_path(cfg, viewing);
     let mut note = String::new();
+    let mut version = String::new();
     let mut items: Vec<Item> = Vec::new();
     match ensure_inside(cfg, &path).and_then(|_| std::fs::read_to_string(&path).map_err(|e| e.to_string())) {
         Ok(md) => {
-            items = parse_items(&md).into_iter().map(|(_, d, t)| Item { text: t, done: d }).collect();
+            version = revision(&md);
+            items = checklist_rows(&md);
         }
         Err(e) => note = format!("Checklist unreadable (degraded): {} ({e})", path.display()),
     }
@@ -275,7 +279,7 @@ fn project_state(cfg: &Config, viewing: Option<u32>) -> ProjectState {
             .map(|n| MilestoneInfo { n, label: milestone_label(&root, n), current: Some(n) == current }).collect(),
         current_milestone: current,
         viewing_milestone: viewing, readonly_browse: readonly,
-        source_label: label, total: items.len(), items, next, done, note,
+        revision: version, source_label: label, total: items.len(), items, next, done, note,
         tabs, shared_root: Some(exchange_root(cfg)),
         actions: cfg.actions.iter().map(|a| ActionInfo { name: a.name.clone(),
             confirm: a.confirm.unwrap_or(false), readonly: a.readonly,
@@ -781,6 +785,127 @@ fn get_project_state(slug: String, milestone: Option<u32>) -> Result<ProjectStat
     Ok(project_state(&find_config(&slug)?, milestone))
 }
 
+fn revision(md: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    md.hash(&mut h);
+    h.finish().to_string()
+}
+
+fn heading(line: &str) -> Option<&str> {
+    let row = line.trim_start();
+    let title = row.trim_start_matches('#');
+    (title.len() < row.len() && title.starts_with(' ')).then(|| title.trim())
+}
+
+fn checklist_rows(md: &str) -> Vec<Item> {
+    let mut section = String::new();
+    let mut group = 0;
+    let mut rows = Vec::new();
+    let mut lines = md.lines().enumerate().peekable();
+    for (line, done, text) in parse_items(md) {
+        let mut depth = 0;
+        while let Some((_, row)) = lines.next_if(|(n, _)| *n <= line) {
+            depth = indent(row);
+            if let Some(title) = heading(row) {
+                section = title.to_string();
+                group += 1;
+            }
+        }
+        rows.push(Item { text, done, section: section.clone(), group, depth, line });
+    }
+    rows
+}
+
+fn indent(row: &str) -> usize { row.len() - row.trim_start().len() }
+
+fn block_end(lines: &[&str], start: usize) -> usize {
+    let mut end = start + 1;
+    for (n, row) in lines.iter().enumerate().skip(start + 1) {
+        if row.trim().is_empty() { continue; }
+        if heading(row).is_some() || indent(row) <= indent(lines[start]) { break; }
+        end = n + 1;
+    }
+    end
+}
+
+fn change_task(md: &str, op: &str, index: usize, target: Option<usize>, title: &str) -> Result<String, String> {
+    let rows = checklist_rows(md);
+    let item = rows.get(index).ok_or("Task missing.")?;
+    let mut lines: Vec<_> = md.lines().collect();
+    let start = item.line;
+    let end = block_end(&lines, start);
+    let row = lines[start];
+    let edited;
+    match op {
+        "toggle" | "edit" => {
+            let mark = row.find(']').ok_or("Missing checkbox")?;
+            edited = if op == "edit" {
+                if title.trim().is_empty() || title.contains(['\r','\n']) { return Err("Enter a single task title.".into()); }
+                format!("{} {}", &row[..=mark], title.trim())
+            } else {
+                format!("{}{}{}", &row[..indent(row)+3], if item.done {" "} else {"x"}, &row[mark..])
+            };
+            lines[start] = &edited;
+        }
+        "remove" => {
+            if end > start+1 { return Err("Move nested tasks or notes before removing this task.".into()); }
+            lines.remove(start);
+        }
+        "move" | "next" | "defer" | "skip" => {
+            let parent = |line: usize| (0..line).rev().find(|&n| !lines[n].trim().is_empty() && indent(lines[n]) < indent(lines[line]));
+            let sibling = |other: &&Item| other.group == item.group && indent(lines[other.line]) == indent(row)
+                && parent(other.line) == parent(start);
+            let dest = match op {
+                "next" => rows.iter().find(|r| !r.done),
+                "defer" => rows.iter().filter(sibling).last(),
+                "skip" => rows.iter().skip(index+1).find(|r| !r.done),
+                _ => target.and_then(|n| rows.get(n)),
+            }.ok_or("No available destination.")?;
+            if !sibling(&dest) { return Err("Move within the same section and parent task.".into()); }
+            if dest.line == start { return Err("Task already in position.".into()); }
+            if dest.line < start {
+                lines[dest.line..end].rotate_right(end-start);
+            } else {
+                let stop = block_end(&lines, dest.line);
+                lines[start..stop].rotate_left(end-start);
+            }
+        }
+        _ => return Err("Unknown checklist action.".into())
+    }
+    let newline = if md.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut output = lines.join(newline);
+    if md.ends_with('\n') && !lines.is_empty() { output.push_str(newline); }
+    Ok(output)
+}
+
+static TASK_UNDO: std::sync::Mutex<Option<(PathBuf,String,String)>> = std::sync::Mutex::new(None);
+
+#[tauri::command]
+fn task_change(slug: String, milestone: Option<u32>, source: String, version: String, op: String, index: usize, target: Option<usize>, title: String) -> Result<ProjectState,String> {
+    let cfg = find_config(&slug)?;
+    let (path, label, readonly) = checklist_path(&cfg, milestone);
+    if source != label || (readonly && op != "toggle" && op != "undo") { return Err("Checklist source changed or action unavailable while browsing.".into()); }
+    ensure_inside(&cfg, &path)?;
+    for suffix in ["bak","tmp"] {
+        let side = path.with_file_name(format!("{}.{suffix}", path.file_name().unwrap_or_default().to_string_lossy()));
+        ensure_inside(&cfg, &side)?;
+        if side.is_symlink() { return Err("Invalid backup path.".into()); }
+    }
+    let mut undo = TASK_UNDO.lock().map_err(|_| "Checklist busy")?;
+    let md = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    if revision(&md) != version { return Err("Checklist changed. Refresh and try again.".into()); }
+    let updated = if op == "undo" {
+        let (_,before,_) = undo.as_ref().filter(|(p,_,after)| p == &path && after == &md).ok_or("Undo expired.")?;
+        before.clone()
+    } else { change_task(&md, &op, index, target, &title)? };
+    write_with_backup(&path, &updated)?;
+    *undo = if op == "undo" { None } else { Some((path,md,updated)) };
+    drop(undo);
+    Ok(project_state(&cfg,milestone))
+}
+
+
 fn edit_checklist(slug: &str, milestone: Option<u32>, skip: bool) -> Result<ProjectState, String> {
     let cfg = find_config(slug)?;
     let (path, _, readonly) = checklist_path(&cfg, milestone);
@@ -791,8 +916,10 @@ fn edit_checklist(slug: &str, milestone: Option<u32>, skip: bool) -> Result<Proj
     let mut lines: Vec<String> = md.lines().map(|s| s.to_string()).collect();
     if skip {
         if open.len() < 2 { return Err("Only one open item — nothing to skip to.".into()); }
-        let moved = lines.remove(open[0]);
-        lines.insert(open[1], moved); // open[1] shifted up one; insert after it
+        let first = parse_items(&md).iter().position(|v| !v.1).ok_or("No task")?;
+        let updated = change_task(&md, "skip", first, None, "")?;
+        write_with_backup(&path, &updated)?;
+        return Ok(project_state(&cfg, milestone));
     } else {
         let Some(&line) = open.first() else { return Err("All clear — nothing to mark done.".into()) };
         lines[line] = lines[line].replacen("- []", "- [x]", 1).replacen("- [ ]", "- [x]", 1);
@@ -862,7 +989,11 @@ fn quick_capture(slug: String, text: String) -> Result<ProjectState, String> {
         .unwrap_or_else(|| "Capture".into());
     let todo = PathBuf::from(&cfg.project.root).join("TODO.md");
     ensure_inside(&cfg, &todo)?;
-    let md = std::fs::read_to_string(&todo).unwrap_or_default();
+    let md = match std::fs::read_to_string(&todo) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e.to_string()),
+    };
     let item = format!("- [ ] {clean}");
     let mut lines: Vec<String> = md.trim_end_matches('\n').lines().map(|s| s.to_string()).collect();
     if md.is_empty() { lines.clear(); }
@@ -1188,9 +1319,9 @@ pub fn run() {
     tauri::Builder::default()
         .on_window_event(handoff::window_event)
         .invoke_handler(tauri::generate_handler![
-            handoff::create_outgoing, handoff::attach_outgoing, handoff::handoff_references,
+            handoff::choose_attachments, handoff::mail_summary, handoff::create_outgoing, handoff::attach_outgoing, handoff::handoff_references,
             workspace::choose_workspace, workspace::workspace_plan, workspace::finish_workspace,
-            list_projects, project_ignore_rules, setup_project_layout, get_project_state, checklist_done, checklist_skip, checklist_toggle, add_project_folder, add_project_job,
+            list_projects, project_ignore_rules, setup_project_layout, get_project_state, task_change, checklist_done, checklist_skip, checklist_toggle, add_project_folder, add_project_job,
             add_milestone, quick_capture, snippets_list, snippets_save, snippets_update, snippets_delete,
             list_tab_files, preview_tab_file, list_shared, preview_shared_file,
             move_shared, move_tab_file, rename_file, save_file,
