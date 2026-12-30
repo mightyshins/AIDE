@@ -96,7 +96,7 @@ picker; only the current milestone is editable via Done/Skip.
 - [Download EXE installer](https://github.com/mightyshins/AIDE/releases/download/v0.1.1/AIDE_0.1.1_x64-setup.exe)
 - [Download MSI installer](https://github.com/mightyshins/AIDE/releases/download/v0.1.1/AIDE_0.1.1_x64_en-US.msi)
 
-## Install (Windows)
+## Install from source (Windows)
 
 ### First run / config
 
