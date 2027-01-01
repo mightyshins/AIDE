@@ -165,8 +165,6 @@ pub(crate) fn undo_tab_copy(slug: String, id: u64) -> Result<(), String> {
     let mut last = LAST_COPY.lock().map_err(|_| "Copy busy")?;
     let receipt = last.as_mut().filter(|r| r.slug == slug && r.id == id).ok_or("Copy Undo expired.")?;
     let dir = writable_folder(&cfg, &receipt.tab, &receipt.subdir)?;
-    let trash = crate::filesystem::bucket_dir(&slug, "trash")?;
-    fs::create_dir_all(&trash).map_err(|e| e.to_string())?;
     for (path, len, time) in &receipt.files {
         ensure_inside(&cfg, path)?;
         let meta = path.symlink_metadata().map_err(|e| e.to_string())?;
@@ -178,8 +176,7 @@ pub(crate) fn undo_tab_copy(slug: String, id: u64) -> Result<(), String> {
     while let Some((path, _, _)) = receipt.files.last() {
         ensure_inside(&cfg, path)?;
         let name = path.file_name().ok_or("Missing filename")?.to_string_lossy();
-        let stored = trash.join(format!("{}-{id}-{name}", crate::services::job_metadata::epoch_secs()));
-        crate::filesystem::move_path(path, &stored)?;
+        crate::filesystem::managed::store(&cfg, path, "trash", &format!("{id}-{name}"))?;
         receipt.files.pop();
     }
     *last = None;

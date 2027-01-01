@@ -1,4 +1,5 @@
 use crate::config;
+pub(crate) mod managed;
 use crate::config::{normalize, whitelist_roots, Config};
 use crate::storage::data_dir;
 use std::fs::{File, OpenOptions};
@@ -61,11 +62,12 @@ fn replace_file_atomic(source: &Path, destination: &Path) -> Result<(), String> 
 #[cfg(windows)]
 fn move_no_replace(source: &Path, destination: &Path) -> Result<(), std::io::Error> {
     use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::Storage::FileSystem::MoveFileW;
+    use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
     let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
     let destination: Vec<u16> = destination.as_os_str().encode_wide().chain(Some(0)).collect();
-    unsafe { MoveFileW(windows::core::PCWSTR(source.as_ptr()), windows::core::PCWSTR(destination.as_ptr())) }
-        .map_err(|e| std::io::Error::other(e.to_string()))
+    // No implicit copy or replacement. Only a volume boundary permits fallback.
+    unsafe { MoveFileExW(windows::core::PCWSTR(source.as_ptr()), windows::core::PCWSTR(destination.as_ptr()), MOVEFILE_WRITE_THROUGH) }
+        .map_err(|e| std::io::Error::from_raw_os_error(e.code().0 & 0xffff))
 }
 
 #[cfg(not(windows))]
@@ -157,7 +159,15 @@ fn reject_link_components(path: &Path) -> Result<(), String> {
     let mut current = PathBuf::new();
     for component in path.components() {
         current.push(component.as_os_str());
+        // A Windows volume prefix alone is not an inspectable directory.
+        if matches!(component, std::path::Component::Prefix(_)) {
+            continue;
+        }
         match std::fs::symlink_metadata(&current) {
+            #[cfg(windows)]
+            Ok(meta) if std::os::windows::fs::MetadataExt::file_attributes(&meta) & 0x400 != 0 => {
+                return Err(format!("Reparse point is not allowed: {}", current.display()));
+            }
             Ok(meta) if meta.file_type().is_symlink() => {
                 return Err(format!("Linked path component is not allowed: {}", current.display()));
             }
@@ -256,6 +266,10 @@ fn reserve_backup(path: &Path) -> Result<(PathBuf, File), String> {
 
 /// Create a collision-safe backup, then atomically replace through a unique sibling temp.
 pub(crate) fn write_with_backup(path: &Path, text: &str) -> Result<(), String> {
+    write_receipt(path, text, None).map(|_| ())
+}
+
+fn write_receipt(path: &Path, text: &str, target: Option<&CheckedTarget>) -> Result<WriteReceipt, String> {
     reject_link_components(path)?;
     let parent = path.parent().ok_or_else(|| "File has no parent directory.".to_string())?;
     let name = path.file_name().ok_or_else(|| "File has no name.".to_string())?.to_string_lossy().to_string();
@@ -274,7 +288,7 @@ pub(crate) fn write_with_backup(path: &Path, text: &str) -> Result<(), String> {
             Some(bak)
         }
         Ok(_) => return Err("Write target must be a regular file.".into()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && target.is_none() => None,
         Err(e) => return Err(format!("Cannot inspect write target: {e}")),
     };
     let (tmp, mut file) = create_unique_temp(parent, &name)?;
@@ -283,13 +297,21 @@ pub(crate) fn write_with_backup(path: &Path, text: &str) -> Result<(), String> {
         file.sync_all().map_err(|e| format!("Sync failed: {e}"))?;
         drop(file);
         reject_link_components(path)?;
-        replace_file_atomic(&tmp, path)?;
+        reject_link_components(&tmp)?;
+        if let Some(checked) = target {
+            managed::require(checked, LeafState::File)?;
+        }
+        if backup.is_some() {
+            replace_file_atomic(&tmp, path)?;
+        } else {
+            move_no_replace(&tmp, path).map_err(|e| format!("Create failed: {e}"))?;
+        }
         Ok(WriteReceipt { destination: path.to_path_buf(), backup: backup.clone(), bytes: text.len() as u64 })
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
-    result.map(|_| ())
+    result
 }
 
 pub(crate) fn milestone_dir(root: &Path) -> &'static str {
@@ -348,7 +370,7 @@ pub(crate) fn checked_folder(
             Err(e) => return Err(e.to_string()),
         }
         let actual = dir.canonicalize().map_err(|e| e.to_string())?;
-        if !actual.starts_with(root.canonicalize().map_err(|e| e.to_string())?) {
+        if !path_is_within(&actual, &root.canonicalize().map_err(|e| e.to_string())?) {
             return Err("Folder leaves its project root.".into());
         }
     }
@@ -374,6 +396,10 @@ pub(crate) fn tab_dir(cfg: &Config, tab: &config::Tab) -> Result<PathBuf, String
 }
 
 pub(crate) fn plain_filename(name: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    if name.contains(':') || name.ends_with(['.', ' ']) {
+        return Err(format!("Not a plain filename: {name}"));
+    }
     if name.is_empty() || name.contains('/') || name.contains('\\') || name == "." || name == ".." {
         return Err(format!("Not a plain filename: {name}"));
     }
@@ -468,7 +494,9 @@ pub(crate) fn move_path_receipt(src: &Path, dst: &Path) -> Result<MoveReceipt, S
     if std::fs::symlink_metadata(dst).is_ok() { return Err("Destination already exists — not overwriting.".into()); }
     match move_no_replace(src, dst) {
         Ok(()) => Ok(MoveReceipt { source: src.to_path_buf(), destination: dst.to_path_buf(), bytes: source_meta.len(), copied_across_volume: false }),
-        Err(rename_error) if source_meta.is_file() => {
+        Err(rename_error) if source_meta.is_file() && rename_error.kind() == std::io::ErrorKind::CrossesDevices => {
+            reject_link_components(src)?;
+            reject_link_components(dst)?;
             let mut input = File::open(src).map_err(|e| format!("Move failed: {rename_error}; source reopen failed: {e}"))?;
             let mut output = OpenOptions::new().write(true).create_new(true).open(dst)
                 .map_err(|e| format!("Move failed: {rename_error}; destination reservation failed: {e}"))?;
@@ -483,6 +511,8 @@ pub(crate) fn move_path_receipt(src: &Path, dst: &Path) -> Result<MoveReceipt, S
             let dst_size = std::fs::metadata(dst).map_err(|e| format!("Cannot verify destination: {e}"))?.len();
             let src_size = std::fs::metadata(src).map_err(|e| format!("Cannot verify source: {e}"))?.len();
             if dst_size != src_size || copied != src_size { let _ = std::fs::remove_file(dst); return Err("Cross-volume copy verification failed; source preserved.".into()); }
+            reject_link_components(src)?;
+            reject_link_components(dst)?;
             std::fs::remove_file(src).map_err(|e| format!("Copied and verified to {}; source removal failed: {e}", dst.display()))?;
             Ok(MoveReceipt { source: src.to_path_buf(), destination: dst.to_path_buf(), bytes: copied, copied_across_volume: true })
         }

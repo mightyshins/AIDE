@@ -1,7 +1,7 @@
 use crate::config::Config;
 use crate::filesystem::{
-    bucket_dir, checked_folder, ensure_inside, exchange_root, move_path, plain_filename,
-    resolve_file, resolve_file_sub, shared_dir, subdir_path, tab_dir, write_with_backup,
+    checked_folder, ensure_inside, exchange_root, managed, plain_filename,
+    resolve_file, resolve_file_sub, shared_dir, subdir_path, tab_dir,
 };
 use crate::models::{FileEntry, Preview, StoredInfo};
 use crate::services::handoff;
@@ -245,38 +245,10 @@ pub(crate) fn move_shared(
         plain_filename(&entry)?;
         let src = source.join(&entry);
         let dst = target.join(&entry);
-        ensure_inside(&cfg, &src)?;
-        ensure_inside(&cfg, &dst)?;
-        if !src
-            .symlink_metadata()
-            .map_err(|e| format!("{entry}: {e}"))?
-            .is_file()
-        {
-            return Err(format!("{entry} is not a regular file."));
-        }
-        if dst.symlink_metadata().is_ok() {
-            return Err(format!("{entry} already exists in {dest}."));
-        }
         moves.push((src, dst));
     }
-    for (i, (src, dst)) in moves.iter().enumerate() {
-        if let Err(error) = std::fs::rename(src, dst) {
-            let mut message = format!("Move failed: {error}");
-            for (old, new) in moves[..i].iter().rev() {
-                if old.symlink_metadata().is_ok() || std::fs::rename(new, old).is_err() {
-                    message.push_str(&format!(" Check {}.", new.display()));
-                }
-            }
-            return Err(message);
-        }
-    }
-    let dir = shared_dir(&cfg, &folder)?;
-    if !dir.exists() {
-        return Ok(Vec::new());
-    }
-    let mut entries = list_dir(&dir)?;
-    entries.retain(|e| !e.is_dir);
-    Ok(entries)
+    managed::move_batch(&cfg, &moves)?;
+    list_shared(slug, folder).map_err(|e| format!("Moved {} files to {dest}. Refresh failed: {e}", moves.len()))
 }
 
 pub(crate) fn move_tab_file(
@@ -311,8 +283,8 @@ pub(crate) fn move_tab_file(
     if !src.exists() {
         return Err(format!("{name} no longer in {tab}."));
     }
-    move_path(&src, &dst)?;
-    list_dir(&dir)
+    let receipt = managed::move_file(&cfg, &src, &dst)?;
+    list_dir(&dir).map_err(|e| format!("Moved to {}. Refresh failed: {e}", receipt.destination.display()))
 }
 
 pub(crate) fn rename_file(
@@ -333,8 +305,8 @@ pub(crate) fn rename_file(
     }
     let dst = dir.join(&new_name);
     ensure_inside(&cfg, &dst)?;
-    move_path(&src, &dst)?;
-    list_dir(&dir)
+    let receipt = managed::move_file(&cfg, &src, &dst)?;
+    list_dir(&dir).map_err(|e| format!("Renamed to {}. Refresh failed: {e}", receipt.destination.display()))
 }
 
 pub(crate) fn save_file(
@@ -359,8 +331,8 @@ pub(crate) fn save_file(
     if !path.is_file() {
         return Err(format!("{name} is not a file."));
     }
-    write_with_backup(&path, &text)?;
-    preview_path(&cfg, &path, ro)
+    let receipt = managed::save(&cfg, &path, &text)?;
+    preview_path(&cfg, &path, ro).map_err(|e| format!("Saved {} bytes. Preview failed: {e}", receipt.bytes))
 }
 
 pub(crate) fn file_path(
@@ -422,22 +394,12 @@ pub(crate) fn archive_file(
     if !src.exists() {
         return Err(format!("{name} no longer there."));
     }
-    let bdir = bucket_dir(&slug, &bucket)?;
-    std::fs::create_dir_all(&bdir).map_err(|e| format!("Cannot create {bucket}: {e}"))?;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let mut stored = format!("{stamp}-{name}");
-    let mut n = 2;
-    while bdir.join(&stored).exists() {
-        stored = format!("{stamp}-{n}-{name}");
-        n += 1;
-    }
-    move_path(&src, &bdir.join(&stored))?;
+    let receipt = managed::store(&cfg, &src, &bucket, &name)?;
+    let stored = receipt.destination.file_name().and_then(|n| n.to_str())
+        .ok_or_else(|| format!("Stored at {}. Cannot display name.", receipt.destination.display()))?;
     Ok(StoredInfo {
-        files: list_dir(&dir)?,
-        stored_name: stored,
+        files: list_dir(&dir).map_err(|e| format!("Stored as {stored}. Refresh failed: {e}"))?,
+        stored_name: stored.to_owned(),
         bucket,
     })
 }
@@ -456,10 +418,6 @@ pub(crate) fn restore_file(
     if ro {
         return Err("Read-only location.".into());
     }
-    let src = bucket_dir(&slug, &bucket)?.join(&stored_name);
-    if !src.exists() {
-        return Err("Stored copy no longer there.".into());
-    }
-    move_path(&src, &dst)?;
-    list_dir(&dir)
+    let receipt = managed::restore(&cfg, &bucket, &stored_name, &dst)?;
+    list_dir(&dir).map_err(|e| format!("Restored to {}. Refresh failed: {e}", receipt.destination.display()))
 }
