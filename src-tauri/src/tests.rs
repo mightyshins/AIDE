@@ -115,3 +115,4 @@ fn milestone_name_parse() {
     // exercised via milestone_files on missing dir = empty, no panic
     assert!(milestone_files(Path::new("/nonexistent-aide-test")).is_empty());
 }
+
