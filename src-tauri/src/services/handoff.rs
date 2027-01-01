@@ -1,7 +1,7 @@
 use crate::config::Config;
 use crate::filesystem::{
     checked_folder, ensure_inside, exchange_root, plain_filename, shared_dir, subdir_path, tab_dir,
-    write_with_backup,
+    managed::{self, CopyStamp},
 };
 use crate::models::Preview;
 use crate::services::files::preview_path;
@@ -10,8 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 use std::collections::HashMap;
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Mutex,
@@ -132,6 +131,7 @@ fn source_file(item: &Attachment, cfg: &Config) -> Result<File, String> {
         ensure_inside(cfg, &path)?;
         path
     };
+    if item.token.is_some() { return managed::picked_input(&path); }
     if !fs::symlink_metadata(&path)
         .map_err(|e| e.to_string())?
         .is_file()
@@ -147,7 +147,7 @@ struct CopyReceipt {
     tab: String,
     subdir: String,
     id: u64,
-    files: Vec<(PathBuf, u64, std::time::SystemTime)>,
+    files: Vec<CopyStamp>,
 }
 static LAST_COPY: Mutex<Option<CopyReceipt>> = Mutex::new(None);
 
@@ -165,18 +165,19 @@ pub(crate) fn undo_tab_copy(slug: String, id: u64) -> Result<(), String> {
     let mut last = LAST_COPY.lock().map_err(|_| "Copy busy")?;
     let receipt = last.as_mut().filter(|r| r.slug == slug && r.id == id).ok_or("Copy Undo expired.")?;
     let dir = writable_folder(&cfg, &receipt.tab, &receipt.subdir)?;
-    for (path, len, time) in &receipt.files {
-        ensure_inside(&cfg, path)?;
-        let meta = path.symlink_metadata().map_err(|e| e.to_string())?;
-        if path.parent() != Some(dir.as_path()) || !meta.is_file() || meta.len() != *len
-            || meta.modified().ok() != Some(*time) {
-            return Err("A copied file changed. Undo stopped.".into());
+    for file in &receipt.files {
+        if file.path.parent() != Some(dir.as_path()) {
+            return Err("Copy destination changed. Undo stopped.".into());
         }
+        file.verify(&cfg).map_err(|e| format!("{}: {e}", file.path.display()))?;
     }
-    while let Some((path, _, _)) = receipt.files.last() {
-        ensure_inside(&cfg, path)?;
-        let name = path.file_name().ok_or("Missing filename")?.to_string_lossy();
-        crate::filesystem::managed::store(&cfg, path, "trash", &format!("{id}-{name}"))?;
+    let mut completed: Vec<String> = Vec::new();
+    while let Some(file) = receipt.files.last() {
+        let moved = file.trash(&cfg).map_err(|e| format!(
+            "Undo stopped at {}: {e}. Remaining: {}. Already moved to Trash: {}",
+            file.path.display(), receipt.files.len(), completed.join(", ")
+        ))?;
+        completed.push(format!("{} → {}", file.path.display(), moved.destination.display()));
         receipt.files.pop();
     }
     *last = None;
@@ -196,6 +197,27 @@ pub(crate) async fn copy_to_tab(
         return Err("Choose dropped files only.".into());
     }
     copy_batch(slug, None, attachments, Some((tab, subdir))).await
+}
+
+fn copy_item(cfg: &Config, path: &Path, item: &Attachment) -> Result<CopyStamp, String> {
+    if let Some(bytes) = &item.bytes {
+        managed::copy_new(cfg, path, bytes.as_slice(), bytes.len() as u64)
+    } else {
+        let file = source_file(item, cfg)?;
+        let len = file.metadata().map_err(|e| e.to_string())?.len();
+        managed::copy_new(cfg, path, file, len)
+    }
+}
+
+fn recover_outputs(cfg: &Config, created: &[CopyStamp], mut error: String) -> String {
+    for file in created.iter().rev() {
+        let status = match file.trash(cfg) {
+            Ok(r) => format!("moved to Trash at {}", r.destination.display()),
+            Err(e) => format!("cleanup stopped, check this file: {e}"),
+        };
+        error.push_str(&format!("\nCreated {} — {status}", file.path.display()));
+    }
+    error
 }
 
 async fn copy_batch(
@@ -245,73 +267,40 @@ async fn copy_batch(
         if outputs.is_empty() {
             return Err("Choose files to copy.".into());
         }
-        let mut created = Vec::new();
-        let result = (|| -> Result<(), String> {
-            for (index, path) in outputs.iter().enumerate() {
-                ensure_inside(&cfg, path)?;
-                let mut out = OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(path)
-                    .map_err(|e| format!("Cannot create {}: {e}", path.display()))?;
-                created.push(path.clone());
-                if let Some(item) = attachments.get(index) {
-                    if let Some(data) = &item.bytes {
-                        out.write_all(data).map_err(|e| e.to_string())?;
-                    } else {
-                        let mut file = source_file(item, &cfg)?;
-                        let expected = file.metadata().map_err(|e| e.to_string())?.len();
-                        let copied = std::io::copy(&mut file, &mut out).map_err(|e| e.to_string())?;
-                        if copied != expected {
-                            return Err(format!("{} changed during copy. Try again.", item.name));
-                        }
-                    }
-                } else if let Some(b) = &brief {
-                    let mut text = format!("# {}\n\n{}\n", b.title.trim(), b.body.trim_end());
-                    if let Some(original) = &b.reply_to {
-                        text = format!(
-                            "# {}\n\nIn reply to: {}\n\n{}\n",
-                            b.title.trim(),
-                            original,
-                            b.body.trim_end()
-                        );
-                    }
-                    if !attachments.is_empty() {
-                        text.push_str("\n## Attachments\n");
-                        for item in &attachments {
-                            text.push_str(&format!("SEE:[{}]\n", item.name));
-                        }
-                    }
-                    out.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-                }
-                out.sync_all().map_err(|e| e.to_string())?;
-                if folder.is_some() {
-                    ensure_inside(&cfg, path)?;
-                    let length = out.metadata().map_err(|e| e.to_string())?.len();
-                    drop(out); // Windows finalizes modification time on close.
-                    let meta = path.symlink_metadata().map_err(|e| e.to_string())?;
-                    if !meta.is_file() || meta.len() != length {
-                        return Err("Copy verification failed.".into());
-                    }
-                    verified.push((path.clone(), meta.len(), meta.modified().map_err(|e| e.to_string())?));
-                }
+        let mut reserved = std::collections::HashSet::new();
+        for path in &outputs {
+            if !reserved.insert(path.to_string_lossy().to_lowercase()) {
+                return Err(format!("Duplicate output: {}", path.display()));
             }
-            Ok(())
-        })();
-        if let Err(error) = result {
-            let mut remaining = Vec::new();
-            for path in created {
-                if ensure_inside(&cfg, &path).is_err() || fs::remove_file(&path).is_err() {
-                    remaining.push(path.display().to_string());
+        }
+        for (index, path) in outputs.iter().enumerate() {
+            let result = if let Some(item) = attachments.get(index) {
+                copy_item(&cfg, path, item)
+            } else if let Some(b) = &brief {
+                let mut text = format!("# {}\n\n{}\n", b.title.trim(), b.body.trim_end());
+                if let Some(original) = &b.reply_to {
+                    text = format!(
+                        "# {}\n\nIn reply to: {}\n\n{}\n",
+                        b.title.trim(),
+                        original,
+                        b.body.trim_end()
+                    );
                 }
+                if !attachments.is_empty() {
+                    text.push_str("\n## Attachments\n");
+                    for item in &attachments {
+                        text.push_str(&format!("SEE:[{}]\n", item.name));
+                    }
+                }
+                managed::copy_new(&cfg, path, text.as_bytes(), text.len() as u64)
+            } else {
+                Err("Missing brief.".into())
+            };
+            match result {
+                Ok(stamp) => verified.push(stamp),
+                Err(e) => return Err(recover_outputs(&cfg, &verified,
+                    format!("Failed to create {}: {e}", path.display()))),
             }
-            if !remaining.is_empty() {
-                return Err(format!(
-                    "{error}. Check partial copies: {}",
-                    remaining.join(", ")
-                ));
-            }
-            return Err(error);
         }
         let mut pending = DROPS.lock().unwrap_or_else(|e| e.into_inner());
         for item in attachments {
@@ -372,36 +361,41 @@ pub(crate) fn attach_outgoing(
     if !text.ends_with('\n') {
         text.push_str(newline);
     }
+    let mut plan = Vec::new();
+    let mut reserved = std::collections::HashSet::new();
+    for item in &attachments {
+        if item.bytes.is_none() { return Err("Choose files with the file picker.".into()); }
+        if !reserved.insert(item.name.to_lowercase()) {
+            return Err(format!("Duplicate attachment: {}", item.name));
+        }
+        plan.push(destination(&dir, &item.name, &cfg)?);
+    }
     let mut created = Vec::new();
-    let result = (|| -> Result<(), String> {
-        for item in attachments {
-            let dest = destination(&dir, &item.name, &cfg)?;
-            let data = item.bytes.ok_or("Choose files with the file picker.")?;
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&dest)
-                .map_err(|e| format!("Cannot copy {}: {e}", item.name))?;
-            created.push(dest);
-            file.write_all(&data)
-                .and_then(|_| file.sync_all())
-                .map_err(|e| e.to_string())?;
-            text.push_str(&format!("SEE:[{}]{newline}", item.name));
+    for (item, dest) in attachments.iter().zip(&plan) {
+        match copy_item(&cfg, dest, item) {
+            Ok(stamp) => created.push(stamp),
+            Err(e) => return Err(recover_outputs(&cfg, &created,
+                format!("Failed to attach {}: {e}", dest.display()))),
         }
-        if fs::read_to_string(&path).map_err(|e| e.to_string())? != expected {
-            return Err("Brief changed. Reopen it and try again.".into());
-        }
-        write_with_backup(&path, &text)
-    })();
+        text.push_str(&format!("SEE:[{}]{newline}", item.name));
+    }
+    let read_brief = || {
+        ensure_inside(&cfg, &path)?;
+        fs::read_to_string(&path).map_err(|e| e.to_string())
+    };
+    let result = read_brief().and_then(|current| {
+        if current != expected { return Err("Brief changed. Reopen it and try again.".into()); }
+        managed::save(&cfg, &path, &text)
+    });
     if let Err(e) = result {
-        for dest in created {
-            if ensure_inside(&cfg, &dest).is_ok() {
-                let _ = fs::remove_file(dest);
-            }
+        if read_brief().as_ref().ok() == Some(&expected) {
+            return Err(recover_outputs(&cfg, &created, format!("Could not update {name}: {e}")));
         }
-        return Err(e);
+        let retained = plan.iter().map(|p| p.display().to_string()).collect::<Vec<_>>();
+        return Err(format!("Check {name}: {e}. Kept attachments: {}", retained.join(", ")));
     }
     preview_path(&cfg, &path, false)
+        .map_err(|e| format!("Attachments saved to {name}. Preview failed: {e}"))
 }
 
 pub(crate) fn handoff_references(

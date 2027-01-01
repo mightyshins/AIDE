@@ -6,7 +6,7 @@
 //! key/alias fails fast in the log instead of prompting.
 
 use crate::config::{is_shell_program, parse_deploy_target, Config};
-use crate::filesystem::{ensure_inside, move_path, plain_filename};
+use crate::filesystem::{ensure_inside, managed, plain_filename};
 use crate::models::{HousekeepingResult, JobInfo};
 use crate::notifications::push_notification;
 use crate::services::job_metadata::{epoch_secs, utc_label, COUNTER};
@@ -24,8 +24,8 @@ fn plans() -> &'static Mutex<HashMap<String, Vec<String>>> {
     static P: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
     P.get_or_init(|| Mutex::new(HashMap::new()))
 }
-fn undo_moves() -> &'static Mutex<HashMap<String, Vec<(PathBuf, PathBuf)>>> {
-    static U: OnceLock<Mutex<HashMap<String, Vec<(PathBuf, PathBuf)>>>> = OnceLock::new();
+fn undo_moves() -> &'static Mutex<HashMap<String, Vec<(PathBuf, managed::CopyStamp)>>> {
+    static U: OnceLock<Mutex<HashMap<String, Vec<(PathBuf, managed::CopyStamp)>>>> = OnceLock::new();
     U.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -611,37 +611,51 @@ pub fn housekeeping_plan(cfg: &Config, name: &str) -> Result<(PathBuf, PathBuf, 
 }
 
 pub fn run_housekeeping(cfg: &Config, name: &str, expected: Vec<String>) -> Result<HousekeepingResult, String> {
+    let mut history = undo_moves().lock().map_err(|_| "Housekeeping history unavailable.")?;
     let (src_dir, dest_dir, matches) = housekeeping_plan(cfg, name)?;
     if matches != expected {
         return Err("Matching files changed. Review housekeeping again.".into());
     }
     let h = cfg.housekeeping.iter().find(|x| x.name == name).ok_or("Rule missing")?;
-    std::fs::create_dir_all(&dest_dir).map_err(|e| format!("Cannot create dest: {e}"))?;
-    ensure_inside(cfg, &dest_dir)?;
-    let (mut moved, mut skipped, mut undo) = (Vec::new(), Vec::new(), Vec::new());
+    let key = format!("{}|{name}", cfg.project.slug);
+    let (mut moved, mut skipped, mut plan) = (Vec::new(), Vec::new(), Vec::new());
     for fname in matches {
+        plain_filename(&fname)?;
         let src = src_dir.join(&fname);
         let dst = dest_dir.join(&fname);
         ensure_inside(cfg, &src)?;
         ensure_inside(cfg, &dst)?;
-        if dst.exists() {
+        if dst.try_exists().map_err(|e| e.to_string())? {
             skipped.push(format!("{fname} (already in dest)"));
             continue;
         }
-        match move_path(&src, &dst) {
-            Ok(()) => {
-                undo.push((src, dst));
-                moved.push(fname);
-            }
-            Err(err) => skipped.push(format!("{fname} ({err})")),
-        }
+        plan.push((src, dst));
+        moved.push(fname);
     }
-    let can_undo = h.undo && !undo.is_empty();
+    if !plan.is_empty() {
+        managed::ensure_directory(cfg, &dest_dir)?;
+        let (_, _, current) = housekeeping_plan(cfg, name)?;
+        if current != expected {
+            return Err("Matching files changed. Review housekeeping again.".into());
+        }
+        managed::move_batch(cfg, &plan)?;
+    }
+    let can_undo = h.undo && !plan.is_empty();
+    if !plan.is_empty() {
+        history.remove(&key);
+    }
     if can_undo {
-        if let Ok(mut u) = undo_moves().lock() {
-            u.insert(format!("{}|{name}", cfg.project.slug), undo);
+        let mut undo = Vec::new();
+        for (src, dst) in plan {
+            let stamp = managed::CopyStamp::inspect(cfg, &dst).map_err(|e| format!(
+                "Moved {} to {}. Cannot prepare Undo for {}: {e}",
+                moved.join(", "), dest_dir.display(), dst.display()
+            ))?;
+            undo.push((src, stamp));
         }
+        history.insert(key, undo);
     }
+    drop(history);
     push_notification(
         "housekeeping",
         &format!("{name}: {} moved", moved.len()),
@@ -656,28 +670,24 @@ pub fn run_housekeeping(cfg: &Config, name: &str, expected: Vec<String>) -> Resu
 
 pub fn undo_housekeeping(cfg: &Config, name: &str) -> Result<HousekeepingResult, String> {
     let key = format!("{}|{name}", cfg.project.slug);
-    let moves = undo_moves()
-        .lock()
-        .ok()
-        .and_then(|mut u| u.remove(&key))
-        .ok_or("Nothing to undo for that housekeeping.")?;
-    let (mut moved, mut skipped) = (Vec::new(), Vec::new());
-    for (src, dst) in &moves {
-        ensure_inside(cfg, src)?;
-        ensure_inside(cfg, dst)?;
-        let fname = src
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .to_string();
-        match move_path(dst, src) {
-            Ok(()) => moved.push(fname),
-            Err(err) => skipped.push(format!("{fname} ({err})")),
+    let mut history = undo_moves().lock().map_err(|_| "Housekeeping history unavailable.")?;
+    let moves = history.get(&key).ok_or("Nothing to undo for that housekeeping.")?;
+    let mut reverse = Vec::new();
+    let mut moved = Vec::new();
+    for (original, stamp) in moves.iter().rev() {
+        stamp.verify(cfg).map_err(|e| format!("Cannot undo {}: {e}", stamp.path.display()))?;
+        ensure_inside(cfg, original)?;
+        if original.try_exists().map_err(|e| e.to_string())? {
+            return Err(format!("{} already exists. Nothing restored. Undo retained.", original.display()));
         }
+        reverse.push((stamp.path.clone(), original.clone()));
+        moved.push(original.file_name().ok_or("Missing filename.")?.to_string_lossy().into_owned());
     }
+    managed::move_batch(cfg, &reverse)?;
+    history.remove(&key);
     Ok(HousekeepingResult {
         moved,
-        skipped,
+        skipped: Vec::new(),
         can_undo: false,
     })
 }

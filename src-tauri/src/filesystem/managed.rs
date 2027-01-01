@@ -306,3 +306,99 @@ impl Provisioning {
     }
 }
 
+pub(crate) fn ensure_directory(cfg: &Config, path: &Path) -> Result<(), String> {
+    let target = managed(cfg, path)?;
+    let mut current = target.root.clone();
+    for component in target.relative.components() {
+        let part = component.as_os_str().to_str().ok_or("Invalid folder name.")?;
+        plain_filename(part)?;
+        current.push(part);
+        let dir = checked_target(target.class, &target.root, &current, LinkPolicy::RejectLinks)?;
+        if dir.leaf == LeafState::Missing {
+            require(&dir, LeafState::Missing)?;
+            std::fs::create_dir(&current).map_err(|e| format!("Cannot create {}: {e}", current.display()))?;
+        }
+        require(&dir, LeafState::Directory)?;
+    }
+    Ok(())
+}
+
+// The caller resolves a live picker/drop token. Never expose this as a command.
+pub(crate) fn picked_input(path: &Path) -> Result<File, String> {
+    let parent = path.parent().ok_or("Invalid attachment path.")?;
+    let source = checked_target(RootClass::ExternalReadOnly, parent, path, LinkPolicy::ExistingReadOnlyFile)?;
+    if source.leaf != LeafState::File {
+        return Err("Choose regular files only.".into());
+    }
+    File::open(source.path).map_err(|e| e.to_string())
+}
+
+pub(crate) struct CopyStamp {
+    pub(crate) path: PathBuf,
+    bytes: u64,
+    modified: std::time::SystemTime,
+}
+
+impl CopyStamp {
+    pub(crate) fn inspect(cfg: &Config, path: &Path) -> Result<Self, String> {
+        let target = managed(cfg, path)?;
+        require(&target, LeafState::File)?;
+        let meta = target.path.symlink_metadata().map_err(|e| e.to_string())?;
+        Ok(Self {
+            path: path.to_owned(),
+            bytes: meta.len(),
+            modified: meta.modified().map_err(|e| e.to_string())?,
+        })
+    }
+
+    pub(crate) fn verify(&self, cfg: &Config) -> Result<(), String> {
+        let now = Self::inspect(cfg, &self.path)?;
+        if self.bytes != now.bytes || self.modified != now.modified {
+            return Err(format!("{} changed. Recovery stopped.", self.path.display()));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn trash(&self, cfg: &Config) -> Result<MoveReceipt, String> {
+        self.verify(cfg)?;
+        let name = self.path.file_name().and_then(|n| n.to_str()).ok_or("Missing filename.")?;
+        store(cfg, &self.path, "trash", name)
+    }
+}
+
+// Publish only a complete, synced file. Incomplete staging files never become outputs.
+pub(crate) fn copy_new(
+    cfg: &Config, path: &Path, mut input: impl std::io::Read, expected: u64,
+) -> Result<CopyStamp, String> {
+    let dst = managed(cfg, path)?;
+    require(&dst, LeafState::Missing)?;
+    let parent = dst.path.parent().ok_or("Missing destination folder.")?;
+    let (tmp, mut out) = create_unique_temp(parent, "aide-copy")?;
+    let staged = (|| -> Result<(), String> {
+        let count = std::io::copy(&mut input, &mut out).map_err(|e| e.to_string())?;
+        if count != expected { return Err("Source length changed while copying.".into()); }
+        out.sync_all().map_err(|e| e.to_string())?;
+        drop(out);
+        let temp = checked_target(dst.class, &dst.root, &tmp, LinkPolicy::RejectLinks)?;
+        require(&temp, LeafState::File)?;
+        if tmp.symlink_metadata().map_err(|e| e.to_string())?.len() != expected {
+            return Err("Staged copy size mismatch.".into());
+        }
+        require(&dst, LeafState::Missing)?;
+        move_no_replace(&tmp, &dst.path).map_err(|e| e.to_string())
+    })();
+    if let Err(error) = staged {
+        let cleanup = reject_link_components(&tmp)
+            .and_then(|_| std::fs::remove_file(&tmp).map_err(|e| e.to_string()));
+        return Err(match cleanup {
+            Ok(()) => error,
+            Err(e) => format!("{error}. Check staging file {}: {e}", tmp.display()),
+        });
+    }
+    let stamp = CopyStamp::inspect(cfg, path)
+        .map_err(|e| format!("Published {} but verification failed: {e}", path.display()))?;
+    if stamp.bytes != expected {
+        return Err(format!("Published {} changed size. Inspect it before retrying.", path.display()));
+    }
+    Ok(stamp)
+}
