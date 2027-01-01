@@ -1,0 +1,39 @@
+/* M4: image preview + contact sheet */
+.thumb { width:44px; height:44px; object-fit:contain; border-radius:4px; background:#0d1117; flex:none; }
+.sheet { display:grid; grid-template-columns:repeat(auto-fill,minmax(130px,1fr)); gap:10px; margin:0 16px 16px; }
+.sheetCell { display:flex; flex-direction:column; gap:6px; align-items:center; padding:8px; cursor:pointer; }
+.sheetCell img { width:100%; height:110px; object-fit:contain; background:#0d1117; border-radius:4px; }
+.sheetCell span { font-size:12px; word-break:break-all; color:var(--muted); }
+.imgWrap { background:repeating-conic-gradient(#1b212c 0% 25%, #232b38 0% 50%) 0 0/24px 24px; border:1px solid #2c3646; border-radius:8px; padding:12px; text-align:center; overflow:auto; max-height:65vh; }
+.previewImg { max-width:100%; max-height:60vh; object-fit:contain; }
+@media (prefers-color-scheme: light) { .thumb,.sheetCell img{background:#e7edf4} .imgWrap{background:repeating-conic-gradient(#fff 0% 25%, #e7edf4 0% 50%) 0 0/24px 24px;border-color:#c9d4e2} }
+
+/* Preview modal + horizontal split (less scroll). */
+.layoutToggle { display:inline-flex; gap:4px; margin-left:auto; }
+.previewHead { display:flex; gap:12px; align-items:flex-start; justify-content:space-between; flex-wrap:wrap; }
+.previewBtns { padding:0; justify-content:flex-end; }
+.previewPath { font-size:12px; word-break:break-all; }
+.rows li.selected { outline:2px solid var(--accent); outline-offset:-2px; }
+.modalBackdrop { position:fixed; inset:0; z-index:60; background:rgba(5,8,13,.68);
+  display:flex; align-items:center; justify-content:center; padding:24px; }
+.modalCard { width:min(980px,96vw); max-height:92vh; overflow:auto; margin:0;
+  background:var(--bg); border:1px solid #3a4659; border-radius:12px; padding:16px;
+  box-shadow:0 24px 64px rgba(0,0,0,.55); }
+.modalCard .preview pre, .modalCard .md { max-height:none; }
+.modalCard .imgWrap { max-height:76vh; } .modalCard .previewImg { max-height:72vh; }
+.modalCard .editor { min-height:52vh; }
+.splitWrap { display:flex; gap:16px; align-items:flex-start; padding:0 16px; }
+.splitList { flex:1 1 46%; min-width:0; max-height:calc(100vh - 300px); overflow:auto; }
+.splitList .rows, .splitList .sheet { margin-left:0; margin-right:0; }
+.previewPane { flex:1 1 54%; min-width:0; margin:0; position:sticky; top:8px;
+  max-height:calc(100vh - 300px); overflow:auto;
+  border:1px solid #2c3646; border-radius:10px; padding:12px; background:var(--row-a); }
+.previewPane .preview pre, .previewPane .md { max-height:none; }
+.previewPane .editor { min-height:44vh; }
+@media (max-width: 900px) {
+  .splitWrap { flex-direction:column; }
+  .splitList, .previewPane { width:100%; max-height:none; position:static; }
+}
+@media (prefers-color-scheme: light) {
+  .modalCard { border-color:#c9d4e2; } .previewPane { border-color:#c9d4e2; }
+}

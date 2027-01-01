@@ -1,0 +1,29 @@
+/* Settings overview */
+.settingsOverview { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; margin:12px 16px 20px; font-size:16px; }
+.settingsOverview section { min-width:0; padding:16px; border:1px solid var(--row-b); border-radius:8px; }
+.settingsOverview h2 { margin:20px 0 10px; padding:0; font-size:20px; overflow-wrap:anywhere; }
+.settingsOverview h2:first-child { margin-top:0; }
+.settingsOverview .rows { margin:0; }
+.settingsOverview .chips { padding:6px 0; display:grid; grid-template-columns:auto 1fr; gap:12px; }
+.settingsOverview .fileRow { flex-wrap:wrap; gap:8px; }
+.settingsOverview .fileRow .linkBtn { flex:1 1 145px; word-break:normal; overflow-wrap:anywhere; }
+.settingsOverview .mini { padding:6px 10px; font-size:15px; text-transform:capitalize; }
+.settingsOverview .keyGuide li { display:grid; grid-template-columns:minmax(140px,30%) minmax(0,1fr); align-items:center; gap:12px; }
+.settingsOverview .keyGuide kbd { font-size:14px; white-space:normal; }
+.settingsOverview .aboutPanel { background:var(--row-a); padding:12px 14px; }
+.settingsOverview .aboutPanel li:nth-child(n) { background:inherit; padding:0; min-height:0; overflow-wrap:anywhere; line-height:1.5; }
+.settingsOverview .aboutPanel li + li { margin-top:8px; }
+.settingsOverview #projectFolder { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)) auto; gap:10px; }
+.settingsOverview #projectFolder p,.settingsOverview #projectFolder output { grid-column:1/-1; }
+.settingsOverview #projectFolder button { min-height:40px; }
+@media (min-width:1051px) and (max-width:1400px), (max-width:700px) {
+  .settingsOverview #projectFolder { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .settingsOverview .chips { grid-template-columns:1fr; justify-items:start; }
+}
+@media (max-width:1050px) {
+  .settingsOverview { grid-template-columns:minmax(0,1fr); }
+}
+@media (max-width:540px) {
+  .settingsOverview #projectFolder,.settingsOverview .keyGuide li { grid-template-columns:1fr; }
+  .settingsOverview section { padding:10px; }
+}

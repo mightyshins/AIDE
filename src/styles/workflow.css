@@ -1,0 +1,100 @@
+/* Resume work without obscuring the current task. */
+.folderRail [data-shared] { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.folderRail .badge { font-variant-numeric:tabular-nums; }
+.sharedWorkspace .mailRows .rows .fileRow.selected { outline:2px solid var(--accent); outline-offset:-2px; box-shadow:inset 5px 0 var(--accent); }
+.sharedWorkspace .fileRow .linkBtn { font-weight:450; }
+.sharedWorkspace .fileRow.selected .linkBtn { font-weight:700; }
+.sharedWorkspace .mailRows .fileRow:focus-within { outline:2px dashed var(--text); outline-offset:-4px; }
+.sharedWorkspace .fileRow [data-mail-state]:empty { display:none; }
+.sharedWorkspace .fileRow [data-mail-state] { font-size:14px; }
+.replyLinks { display:flex; align-items:center; gap:8px; flex-wrap:wrap; overflow-wrap:anywhere; }
+.replyLinks button { overflow-wrap:anywhere; max-width:100%; white-space:normal; text-align:left; }
+.previewBtns [data-move-dest="approved"] { margin-left:10px; }
+.previewBtns [data-move-dest="archive"] { margin-left:4px; }
+.handoff.replyDialog { width:min(1240px,96vw); }
+.handoff.replyDialog[open] { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.2fr); gap:22px; align-items:start; }
+.replyDialog aside { min-width:0; position:sticky; top:0; overflow:auto; max-height:80dvh; overflow-wrap:anywhere; }
+.replyDialog aside h3 { margin:0 0 12px; }
+.replyDialog aside img { max-width:100%; height:auto; }
+.replyDialog aside .md { margin:0; white-space:pre-wrap; max-height:none; }
+.replyDialog aside .md:has(p) { white-space:normal; }
+.handoff .composeArea .sourceStack { margin:0; }
+.handoff .composeArea .sourceStack :is(pre.syntaxMd,textarea#editor.editor) { height:clamp(150px,27vh,420px); min-height:0; font:16px/1.55 Consolas,monospace; overflow:scroll; padding:12px; margin:0; white-space:pre; }
+.handoff .composeArea .richBody { min-height:150px; max-height:36vh; overflow:auto; margin:0; }
+.handoff .composeArea textarea[hidden] { display:none; }
+.handoff .reselectFiles:empty { display:none; }
+.handoff .reselectFiles > div { display:flex; align-items:center; gap:12px; justify-content:space-between; overflow-wrap:anywhere; }
+.handoff .recoveryHint { font-size:15px; }
+.handoff .handoffFoot { flex-wrap:wrap; gap:10px; }
+.handoff :is(button,input,textarea,[contenteditable]):focus-visible, .sharedWorkspace button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.handoff .handoffFoot button { min-height:38px; }
+@media (max-width:850px) {
+  .handoff.replyDialog[open] { display:block; }
+  .replyDialog aside { position:static; max-height:27vh; margin-bottom:12px; }
+}
+@media (prefers-reduced-motion:reduce) {
+  .sharedWorkspace *, .handoff *, .toast, .bellPanel * { transition:none; scroll-behavior:auto; }
+}.taskBar [aria-pressed=true] { border-color:var(--accent); box-shadow:inset 0 -3px var(--accent); font-weight:bold; }
+.taskBar input,.taskMenu input { background:var(--row-b); color:var(--text); padding:8px; border:1px solid var(--muted); border-radius:6px; }
+.taskBar input { flex:1; min-width:110px; max-width:360px; }
+.taskList .taskNext { box-shadow:inset 5px 0 var(--accent); }
+.taskList .taskDrop { outline:2px dashed var(--text); outline-offset:-3px; }
+.taskList .taskHeading { padding-top:14px; }
+.taskMenu { background:var(--row-a); color:var(--text); border:1px solid var(--muted); border-radius:10px; width:min(480px,94vw); }
+.taskMenu input { display:block; width:100%; margin-top:8px; }
+.taskMenu .chips { padding:14px 0 0; }
+.taskPanel :focus-visible,.taskMenu :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.pinned header { flex-wrap:wrap; }
+.pinned.focused header { padding-block:4px; gap:8px; }
+.pinned.focused .strip { padding:5px 16px; gap:10px; }
+.pinned.focused .nextText { font-size:17px; margin:0; }
+.focused .nextText summary { cursor:pointer; font-weight:650; }
+.focused .nextText details[open] { max-height:24vh; overflow:auto; }
+.focused .btns button { padding:5px 10px; font-size:15px; }
+.focused:not(.showCapture) .captureRow:not(:focus-within), .focused .timer { display:none; }
+#leftOffRow:not([hidden]), #leftOffRow label { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+#leftOffRow { padding:6px 16px; background:var(--row-a); }
+#leftOffRow label { flex:1; }
+#leftOffText { flex:1; min-width:160px; max-height:18vh; color:var(--text); background:var(--row-b); font:inherit; padding:6px; }
+.pinned :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.docTools { padding:6px 0; gap:6px; }
+.docTools input { min-width:120px; max-width:100%; flex:1; background:var(--row-b); color:var(--text); border:1px solid var(--muted); border-radius:6px; padding:7px; }
+.docTools [aria-pressed=true], .docActions [aria-pressed=true] { box-shadow:inset 0 -3px var(--accent); font-weight:bold; }
+.docActions { display:flex; align-items:center; flex-wrap:wrap; gap:5px; min-width:0; }
+.docActions .mini { white-space:normal; overflow-wrap:anywhere; }
+.sharedWorkspace .docActions:has([data-thread]) { flex-basis:100%; padding-inline-start:14px; }
+.fileBrowser .fileRow:has(.docActions) { flex-wrap:wrap; }
+.fileBrowser .fileRow:has(.docActions) .linkBtn { flex-basis:130px; }
+.fileWorkspace :focus-visible,.taskList [data-document]:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+.taskMenu .rows { max-height:60vh; overflow:auto; }
+.taskMenu .linkBtn { overflow-wrap:anywhere; white-space:normal; }
+.snippetList.rows li:has([data-snippet]) { display:flex; align-items:center; flex-wrap:wrap; }
+.snippetList.rows li button[data-snippet] { flex:1 1 140px; min-width:0; }
+.snippetList.rows li :is([data-star],[data-direct-copy]) { width:auto; padding:9px; min-height:42px; font-size:16px; }
+.snippetList [data-star][aria-pressed=true], .snippetTools [aria-pressed=true], [data-pin-action][aria-pressed=true] { font-weight:700; text-decoration:underline; text-underline-offset:4px; }
+.inlineJob { display:flex; align-items:center; flex-wrap:wrap; gap:6px; font-size:14px; overflow-wrap:anywhere; }
+.actionWorkspace .fileRow:has(.inlineJob) { flex-wrap:wrap; }
+.insertSnippet { margin-block:6px; }
+.taskMenu:has(input[type=search]) .rows { max-height:50vh; overflow:auto; }
+.taskMenu:has(input[type=search]) button { overflow-wrap:anywhere; }
+:is(.snippetTools,.actionWorkspace,.taskMenu) :focus-visible,.insertSnippet:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.actionDots { min-width:36px; min-height:34px; font-size:20px; line-height:1; }
+.actionMenu { position:fixed; inset:auto; margin:0; padding:4px; background:var(--row-a); color:var(--text); border:1px solid var(--muted); border-radius:8px; box-shadow:0 6px 20px #0005; }
+.actionMenu button { display:block; width:100%; min-width:130px; text-align:left; padding:9px 14px; color:inherit; background:transparent; border:0; }
+.actionMenu button:hover,.actionMenu button:focus-visible { background:var(--row-b); outline:2px solid var(--accent); outline-offset:-2px; }
+.captureRow input#capture { min-width:0; }
+.captureRow select { max-width:40%; min-height:36px; }
+.captureRow :focus-visible,.captureEditor :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.captureEditor textarea { width:100%; min-height:145px; max-height:42vh; background:var(--row-b); color:var(--text); border:1px solid var(--muted); padding:10px; border-radius:6px; resize:vertical; }
+.captureEditor output { overflow-wrap:anywhere; }
+@media(max-width:580px) {
+  .captureRow { flex-wrap:wrap; }
+  .captureRow select { flex:1 0 100%; max-width:100%; }
+}
+.checklistSetup pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:25vh; overflow:auto; }
+.checklistSetup .reviewTasks { max-height:34vh; overflow:auto; }
+.checklistSetup .reviewTasks label { padding:10px; overflow-wrap:anywhere; }
+.checklistSetup .reviewTasks label:nth-child(odd) { background:var(--row-a); }
+.checklistSetup .reviewTasks label:nth-child(even) { background:var(--row-b); }
+.checklistSetup [name=importTasks] { width:auto; }
+.checklistSetup :focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }

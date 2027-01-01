@@ -1,0 +1,80 @@
+/* M5: logo header, notifications bell/panel, actions */
+.logo { height:36px; width:auto; max-width:170px; object-fit:contain; flex:none; }
+.srOnly { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
+.bellBadge { background:var(--accent); color:#fff; border-radius:999px; padding:1px 7px; font-weight:650; }
+.bellPanel { border-bottom:1px solid #2c3646; background:var(--row-a); padding-bottom:4px; }
+.bellPanel .rows { max-height:40vh; overflow:auto; }
+@media (prefers-color-scheme: light) { .bellPanel { border-bottom-color:#c9d4e2; } }
+
+/* M7 polish: forced theme, density, empty/loading states, toasts, kbd.
+   data-theme/density set on <html> from Settings (localStorage).
+   "system" = no forced rules below, prefers-color-scheme decides. */
+:root[data-theme="dark"] { color-scheme:dark; --bg:#14181f; --row-a:#1b212c; --row-b:#232b38;
+  --text:#e8edf4; --muted:#9fb0c3; --input-bg:#2e394b; --input-border:#4a5a72; }
+:root[data-theme="dark"] header { background:transparent; }
+:root[data-theme="dark"] .strip { background:#1a2029; }
+:root[data-theme="dark"] select, :root[data-theme="dark"] button { background:#232b38; }
+:root[data-theme="dark"] .chip.on, :root[data-theme="dark"] .mini.on { background:var(--accent); }
+:root[data-theme="dark"] .linkBtn, :root[data-theme="dark"] .ctxMenu button { background:none; }
+:root[data-theme="dark"] input, :root[data-theme="dark"] textarea { background:var(--input-bg); }
+:root[data-theme="dark"] input::placeholder, :root[data-theme="dark"] textarea::placeholder { color:#b8c6d8; }
+:root[data-theme="dark"] .rows li:hover { background:#2d3a4f; }
+:root[data-theme="dark"] .tabs, :root[data-theme="dark"] .preview pre,
+:root[data-theme="dark"] .modalCard, :root[data-theme="dark"] .previewPane,
+:root[data-theme="dark"] .bellPanel { border-color:#2c3646; }
+:root[data-theme="dark"] .ctxMenu { background:var(--row-b); border-color:#3a4659; }
+:root[data-theme="dark"] .ctxMenu button:hover { background:#2d3a4f; }
+:root[data-theme="dark"] .thumb, :root[data-theme="dark"] .sheetCell img { background:#0d1117; }
+:root[data-theme="dark"] .imgWrap { background:repeating-conic-gradient(#1b212c 0% 25%, #232b38 0% 50%) 0 0/24px 24px; border-color:#2c3646; }
+
+:root[data-theme="light"] { color-scheme:light; --bg:#f4f6f9; --row-a:#ffffff; --row-b:#e7edf4;
+  --text:#17202c; --muted:#4d5d70; --input-bg:#ffffff; --input-border:#9db1c7; }
+:root[data-theme="light"] header, :root[data-theme="light"] .strip { background:#fff; }
+:root[data-theme="light"] select, :root[data-theme="light"] button { background:#fff; }
+:root[data-theme="light"] .chip.on, :root[data-theme="light"] .mini.on { background:var(--accent); }
+:root[data-theme="light"] .linkBtn, :root[data-theme="light"] .ctxMenu button { background:none; }
+:root[data-theme="light"] input, :root[data-theme="light"] textarea { background:#fff; }
+:root[data-theme="light"] input::placeholder, :root[data-theme="light"] textarea::placeholder { color:#4d5d70; }
+:root[data-theme="light"] .rows li:hover { background:#d7e4f5; }
+:root[data-theme="light"] .tabs, :root[data-theme="light"] .preview pre,
+:root[data-theme="light"] .modalCard, :root[data-theme="light"] .previewPane,
+:root[data-theme="light"] .bellPanel { border-color:#c9d4e2; }
+:root[data-theme="light"] .ctxMenu { background:#fff; border-color:#c9d4e2; }
+:root[data-theme="light"] .ctxMenu button:hover { background:#d7e4f5; }
+:root[data-theme="light"] .thumb, :root[data-theme="light"] .sheetCell img { background:#e7edf4; }
+:root[data-theme="light"] .imgWrap { background:repeating-conic-gradient(#fff 0% 25%, #e7edf4 0% 50%) 0 0/24px 24px; border-color:#c9d4e2; }
+
+/* Compact density: shorter rows/chrome, same zebra + focus visibility. */
+:root[data-density="compact"] .rows li { padding:4px 10px; min-height:28px; }
+:root[data-density="compact"] header { padding:8px 16px; }
+:root[data-density="compact"] .strip { padding:8px 16px; }
+:root[data-density="compact"] .nextText { font-size:19px; }
+:root[data-density="compact"] .chips { padding:6px 16px; }
+:root[data-density="compact"] .tabs { padding-top:6px; }
+:root[data-density="compact"] .tabBtn { padding:5px 12px; }
+:root[data-density="compact"] .captureRow input { min-height:34px; }
+
+/* Empty states: muted, one next action, no shame. */
+.emptyState { color:var(--muted); font-style:italic; }
+li.emptyState { padding:14px 12px; }
+p.emptyState { margin:12px 16px; }
+
+/* Loading: spinner + label, aria-live in markup; still under reduced motion. */
+.loading { display:flex; align-items:center; gap:8px; padding-top:8px; }
+.spinner { width:14px; height:14px; flex:none; border-radius:50%;
+  border:2px solid var(--muted); border-top-color:transparent;
+  animation:aide-spin .8s linear infinite; }
+@keyframes aide-spin { to { transform:rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation:none; } }
+
+/* Toasts: kind-coloured; errors persist until dismissed (logic in polish.ts). */
+.toast { margin:10px 16px 0; padding:9px 12px; border-radius:8px;
+  border:1px solid #3a4659; background:var(--row-b); color:var(--text);
+  display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.toast-success { border-color:#2f7d4f; background:rgba(47,125,79,.18); }
+.toast-error { border-color:#b04040; background:rgba(176,64,64,.18); }
+.toast .mini { margin-left:auto; }
+.toast .mini + .mini { margin-left:0; }
+
+kbd { font-family:ui-monospace, monospace; font-size:13px; background:var(--row-a);
+  border:1px solid #3a4659; border-bottom-width:2px; border-radius:5px; padding:1px 6px; }

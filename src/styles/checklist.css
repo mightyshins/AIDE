@@ -1,0 +1,42 @@
+/* Checklist workspace */
+#app:has(.taskPanel) {
+  height:100dvh;
+  display:flex;
+  flex-direction:column;
+  overflow:auto;
+}
+#app:has(.taskPanel) > * { flex-shrink:0; }
+#app > .taskPanel {
+  flex:1 0 190px;
+  display:flex;
+  flex-direction:column;
+  padding:0 0 20px;
+}
+.taskPanel .status { margin:12px 0; }
+.taskPanel .taskList { flex:1 1 0; min-height:90px; overflow:auto; margin-bottom:0; }
+.taskList li { display:flex; align-items:center; gap:10px; padding:6px 24px; overflow-wrap:anywhere; }
+.taskList li label { display:flex; align-items:center; gap:10px; width:100%; cursor:pointer; }
+.taskList input[type="checkbox"] { flex:none; width:20px; height:20px; margin:0; cursor:inherit; }
+.taskList li:focus-within { outline:2px solid var(--accent); outline-offset:-2px; }
+.taskSummary { display:flex; align-items:center; padding:14px 20px; border-top:1px solid var(--muted); }
+.taskSummary span + span { margin-left:18px; padding-left:18px; border-left:1px solid var(--muted); }
+.taskSummary span:last-child { margin-left:auto; border:0; }
+.strip .btns { flex-direction:row; gap:12px; }
+.strip .btns button { min-width:96px; }
+.strip .next { border-left:1px solid var(--muted); padding-left:24px; min-width:0; overflow-wrap:anywhere; }
+header { flex-wrap:wrap; }
+header select { min-width:125px; max-width:100%; }
+.tabs .tabBtn { padding:10px 24px; }
+@media (max-width:900px) {
+  .tabs .tabBtn { padding:6px 10px; }
+  .strip { flex-wrap:wrap; gap:10px; }
+  .strip .next { flex-basis:50%; padding-left:10px; }
+  .taskSummary { flex-wrap:wrap; gap:6px; padding:10px; }
+  .taskSummary span + span { padding-left:6px; margin-left:0; }
+}
+
+#projectFolder { display:flex; flex-wrap:wrap; align-items:end; gap:12px; }
+#projectFolder label { display:grid; gap:4px; flex:1 1 180px; min-width:0; }
+#projectFolder input, #projectFolder select { min-width:0; min-height:40px; }
+#projectFolder p, #projectFolder output { flex-basis:100%; margin:0; overflow-wrap:anywhere; }
+#projectFolder output:empty { display:none; }

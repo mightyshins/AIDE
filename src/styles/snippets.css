@@ -1,0 +1,31 @@
+/* Snippets */
+.snippetTools, .snippetHead { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+.snippetTools { margin:10px 16px 14px; }
+.snippetTools input { flex:0 1 400px; min-width:0; }
+.snippetTools > * { min-height:42px; font-size:16px; }
+#newSnippet { margin-left:auto; }
+.snippetSpace { margin:0 16px; display:grid; grid-template-columns:minmax(230px,38%) minmax(0,1fr); gap:16px; }
+.snippetSpace .snippetList { margin:0; max-height:calc(100dvh - 420px); min-height:200px; overflow:auto; }
+.snippetSpace .snippetList.rows li { padding:0; }
+.snippetSpace .snippetList li.emptyState { padding:16px; }
+.snippetList button { background:transparent; border:0; border-radius:0; text-align:left; width:100%; padding:16px 20px; font-size:18px; overflow-wrap:anywhere; }
+.snippetList button[aria-pressed=true] { background:transparent; box-shadow:inset 5px 0 var(--accent); }
+.snippetList button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+.snippetMeta { display:block; font-size:15px; color:var(--muted); margin-top:6px; overflow-wrap:anywhere; }
+.snippetDetail { min-width:0; padding:20px; border:1px solid var(--row-b); border-radius:8px; }
+.snippetDetail:empty { display:none; }
+.snippetDetail h2 { margin:0; padding:0; font-size:22px; overflow-wrap:anywhere; }
+.snippetHead > div { flex:1 1 180px; min-width:0; }
+.snippetDetail pre, .snippetDetail textarea { font:17px/1.6 Consolas, monospace; }
+.snippetDetail pre { white-space:pre-wrap; overflow-wrap:anywhere; padding:16px; background:var(--row-b); border-radius:6px; max-height:45vh; overflow:auto; user-select:text; }
+#snippetCopy, #snipSave { background:var(--accent); color:#fff; font-weight:650; padding:10px 18px; min-width:110px; }
+.snippetMore { position:relative; }
+.snippetMore summary { list-style:none; cursor:pointer; padding:10px; }
+.snippetMore button { position:absolute; right:0; top:100%; }
+.snippetDetail .snipForm { margin:0; gap:14px; }
+.snippetDetail label { display:grid; gap:5px; min-width:0; }
+.snippetDetail label > * { min-width:0; width:100%; }
+@media (max-width:800px) {
+  .snippetSpace { grid-template-columns:1fr; }
+  .snippetSpace .snippetList { max-height:30vh; min-height:110px; }
+}

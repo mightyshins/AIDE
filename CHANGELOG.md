@@ -3,6 +3,11 @@
 All notable changes to AIDE. Version in `package.json`,
 `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json` must match.
 
+## [Unreleased]
+
+- M14 — Split the TypeScript frontend into six tab modules, shared components, services and styles. Centralized navigation, state and keyboard shortcuts while keeping the existing theme and storage formats.
+- Closing a preview returns keyboard focus to its source when available. Switching projects or folders discards late file listings and thumbnails from the previous location.
+
 ## [0.1.2] — 2026-12-30
 
 - M13 — New projects use AIDE/TODO.md for tasks and Quick Capture. Adding an existing project opens a checklist review, also available under Settings → Choose checklist. Compare both files, select a destination and optionally import tasks after resolving conflicting checkmarks. Milestones remain separate in context/milestones/.

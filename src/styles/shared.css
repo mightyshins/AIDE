@@ -1,0 +1,49 @@
+/* Shared — folder rail, mailbox, and selected file */
+.sharedWorkspace { grid-template-columns:clamp(160px,16vw,260px) minmax(0,1fr); }
+.sharedCenter { display:flex; min-height:0; min-width:0; }
+.sharedWorkspace .mailList { flex:1 1 48%; min-width:0; display:flex; flex-direction:column; padding:14px; gap:12px; }
+.sharedWorkspace .fileHeading { padding:0; display:flex; gap:8px; align-items:center; justify-content:space-between; }
+.sharedWorkspace h2, .handoff h2 { padding:0; margin:0; font-size:21px; overflow-wrap:anywhere; }
+.sharedWorkspace .previewPane { flex:1 1 52%; min-width:0; border-radius:0; position:static; max-height:none; padding:16px; overflow:auto; }
+.sharedWorkspace .previewHead { flex-direction:column; gap:14px; }
+.sharedWorkspace .previewBtns { justify-content:flex-start; }
+.sharedWorkspace .previewBtns button { font-size:14px; }
+.sharedWorkspace .mailRows { overflow:auto; min-height:100px; flex:1; }
+.sharedWorkspace .rows { margin:0; }
+.sharedWorkspace .fileRow { padding:12px; min-height:48px; flex-wrap:wrap; }
+.sharedWorkspace .fileRow .linkBtn { flex:1 1 150px; font-size:16px; font-weight:600; word-break:normal; overflow-wrap:anywhere; }
+.sharedWorkspace .fileRow:has([data-move-name]) .linkBtn { flex-basis:75%; }
+.sharedWorkspace .fileRow.selected { box-shadow:inset 5px 0 var(--accent); }
+.mailPath { font-size:13px; overflow-wrap:anywhere; }
+.dropHint { display:block; text-align:center; padding:14px; border:1px dashed var(--muted); border-radius:7px; }
+.receiving { outline:3px dashed var(--accent); outline-offset:-4px; }
+.receiving .dropHint,.dropHint.receiving { background:var(--row-b); border-color:var(--accent); }
+.handoff { width:min(690px,94vw); max-height:92dvh; overflow:auto; border:1px solid var(--muted); border-radius:10px; padding:22px; background:var(--row-a); color:var(--text); }
+.handoff::backdrop { background:var(--bg); opacity:.72; }
+.handoff form,.handoff label { display:grid; gap:10px; min-width:0; }
+.handoff form { gap:16px; font-size:16px; }
+.handoff input,.handoff textarea { width:100%; font:inherit; }
+.handoff textarea { resize:vertical; min-height:110px; }
+.handoff input[type=file] { max-width:100%; }
+.handoffTitle,.handoffFoot,.handoff .rows li { display:flex; align-items:center; gap:12px; justify-content:space-between; overflow-wrap:anywhere; }
+.handoffFoot { justify-content:flex-end; }
+.handoff .rows { margin:0; max-height:160px; overflow:auto; }
+.handoff .rows:empty,.handoff output:empty { display:none; }
+.handoff output { overflow-wrap:anywhere; }
+@media (max-width:900px) {
+  .sharedWorkspace .sharedCenter { display:grid; grid-template-columns:1fr; }
+  .sharedWorkspace .mailRows { max-height:36vh; }
+}
+
+.sharedWorkspace .fileRow { cursor:pointer; }
+.sharedWorkspace .fileRow .linkBtn { word-break:normal; overflow-wrap:anywhere; text-align:left; }
+.sharedWorkspace .mailList.receiving .dropHint { border-style:solid; font-weight:650; }
+.sharedWorkspace .previewPane .previewHead { position:static; }
+.handoff label.dropHint { display:grid; justify-items:center; }
+.handoff input[type=file] { width:100%; font-size:15px; }
+.handoff input::file-selector-button { background:var(--row-a); color:var(--text); padding:6px 12px; border:1px solid var(--muted); border-radius:6px; }
+@media (max-width:650px) {
+  .sharedWorkspace .folderRail .chip { font-size:14px; padding:6px 8px; }
+  .sharedWorkspace .mailList { padding:10px; }
+  .handoff { padding:14px; }
+}

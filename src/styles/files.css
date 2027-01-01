@@ -1,0 +1,45 @@
+/* Focus header and Files workspace. Use the active theme throughout. */
+.headerNow { margin-left:auto; display:flex; align-items:center; gap:10px; overflow-wrap:anywhere; }
+header .timer { margin-left:0; }
+.strip .next { border:0; padding-left:0; }
+.strip .nextText { font-size:clamp(21px,1.8vw,32px); line-height:1.3; margin-top:4px; }
+#taskDetails { font-size:16px; font-weight:400; line-height:1.5; max-width:90ch; margin-top:6px; white-space:pre-wrap; max-height:24vh; overflow:auto; }
+#taskDetails summary { cursor:pointer; width:fit-content; }
+.strip .btns button { padding:10px 20px; font-size:17px; }
+#doneBtn:enabled { background:var(--accent); color:var(--text); font-weight:650; }
+.fileWorkspace { display:grid; grid-template-columns:clamp(165px,14vw,265px) minmax(0,1fr); font-size:16px; }
+.folderRail { border-right:1px solid var(--row-b); }
+.folderRail .chips { flex-direction:column; align-items:stretch; padding:16px 10px; gap:4px; }
+.folderRail .chip { border-radius:6px; text-align:left; padding:10px 12px; overflow-wrap:anywhere; font-size:inherit; }
+.folderRail .chip:not(.on) { background:transparent; border-color:transparent; }
+.folderRail .chip:hover { outline:1px solid var(--accent); }
+.fileBrowser { min-width:0; }
+.fileHeading,.fileColumns { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+.fileHeading { padding:12px 18px; }
+.fileHeading h2 { font-size:20px; margin:0; padding:0; overflow-wrap:anywhere; }
+.fileColumns { background:var(--row-b); padding:10px 14px; }
+.fileBrowser .splitWrap { gap:0; align-items:stretch; }
+.fileBrowser .splitList { flex:1 1 60%; max-height:none; }
+.fileBrowser .previewPane { flex:1 1 38%; position:static; max-height:none; padding:16px; overflow-wrap:anywhere; }
+.fileBrowser .rows { border:0; border-radius:0; }
+.fileBrowser .fileRow { padding:10px 14px; }
+.fileBrowser .linkBtn { display:flex; align-items:center; gap:12px; overflow-wrap:anywhere; word-break:normal; }
+.fileBrowser .linkBtn::before { content:""; flex:none; width:12px; height:16px; border:1.5px solid currentColor; border-radius:2px; }
+.fileBrowser [data-open-dir]::before { width:18px; height:12px; box-shadow:0 -3px 0 -1px currentColor; }
+#paneToggle { align-self:stretch; width:28px; padding:0; margin-left:8px; font-size:24px; }
+@media (min-width:901px) {
+  #app:has(.fileWorkspace) { display:flex; flex-direction:column; height:100dvh; overflow:auto; }
+  #app:has(.fileWorkspace) .pinned { flex:none; position:static; }
+  .panel:has(.fileWorkspace) { flex:1 0 250px; padding:0; }
+  .fileWorkspace { height:100%; grid-template-rows:minmax(0,1fr); }
+  .folderRail,.fileBrowser .splitList,.fileBrowser .previewPane { overflow:auto; }
+  .fileBrowser { display:flex; flex-direction:column; }
+  .fileBrowser .splitWrap { min-height:0; flex:1; }
+  .fileColumns { position:sticky; top:0; z-index:1; }
+}
+@media (max-width:900px) {
+  .fileWorkspace { display:block; }
+  .folderRail .chips { flex-direction:row; flex-wrap:wrap; }
+  .fileBrowser .splitWrap { flex-direction:column; }
+  #paneToggle { width:100%; margin:0; writing-mode:vertical-rl; height:32px; }
+}

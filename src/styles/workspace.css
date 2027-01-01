@@ -1,0 +1,25 @@
+/* New project setup */
+dialog.workspaceWizard { width:min(830px,94vw); padding:22px; }
+.workspaceWizard section:not([hidden]) { display:grid; gap:12px; }
+.workspaceWizard :is(h2,h3,p) { padding:0; margin:0; overflow-wrap:anywhere; }
+.workspaceWizard .folderChoice,.workspaceWizard .promptBox { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+.workspaceWizard .folderChoice input,.workspaceWizard .promptBox p { flex:1 1 260px; min-width:0; }
+.workspaceWizard .promptBox { padding:14px; background:var(--row-b); border-radius:6px; }
+.workspaceWizard .rows { max-height:39vh; margin:0; }
+.workspaceWizard .rows li { padding:6px 12px; min-height:34px; }
+.workspaceWizard .rows strong { font-weight:500; color:var(--muted); }
+.workspaceWizard textarea { resize:vertical; min-height:180px; max-height:42vh; font:16px/1.5 Consolas,monospace; }
+.workspaceWizard .handoffFoot { flex-wrap:wrap; }
+.workspaceWizard .handoffFoot button { min-height:40px; padding:8px 14px; font-size:16px; }
+.workspaceWizard #cancelWorkspace { margin-right:auto; }
+.workspaceWizard #previousStep[hidden] { display:none; }
+.workspaceWizard output { overflow-wrap:anywhere; }
+
+/* Single notification dismissal */
+.bellPanel .rows li:has(.dismissNote) { display:flex; gap:10px; align-items:center; justify-content:space-between; overflow-wrap:anywhere; }
+.bellPanel .dismissNote { flex:none; display:grid; place-items:center; width:24px; height:24px; padding:0; line-height:1; border-radius:50%; font-size:19px; }
+.bellPanel .dismissNote:focus-visible,.bellPanel .dismissNote:hover { outline:2px solid var(--accent); }
+.workspaceWizard .rows li { flex-wrap:wrap; gap:8px; }
+.workspaceWizard .rows li input[data-rename-entry] { flex:1 1 180px; width:auto; min-width:0; }
+.workspaceWizard .rows li input[hidden] { display:none; }
+.workspaceWizard .rows li strong { margin-left:auto; }
