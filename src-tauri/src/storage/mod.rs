@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 /// Sanitized template seeded on first run (installed build, no dev configs).
 pub(crate) const EXAMPLE_CONFIG: &str = include_str!("../../../configs/example.toml");
 
-fn appdata_config_dir() -> Option<PathBuf> {
+pub(crate) fn appdata_config_dir() -> Option<PathBuf> {
     std::env::var("APPDATA")
         .ok()
         .map(|app| PathBuf::from(app).join("AIDE").join("configs"))
@@ -46,10 +46,8 @@ pub(crate) fn pick_config_dir(
 
 /// First run: create the config dir and seed example.toml. Never overwrites.
 fn ensure_first_run_config(dir: &Path) {
-    let _ = std::fs::create_dir_all(dir);
-    let example = dir.join("example.toml");
-    if !example.exists() {
-        let _ = std::fs::write(&example, EXAMPLE_CONFIG);
+    if let Err(error) = crate::filesystem::managed::seed_config(dir) {
+        eprintln!("Cannot prepare the example configuration: {error}");
     }
 }
 

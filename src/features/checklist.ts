@@ -97,7 +97,7 @@ function taskMenu(index:number) {
     <div class="chips"><button value="edit">Save</button>
     ${item.done?"":'<button value="next" formnovalidate>Make next</button><button value="defer" formnovalidate>Defer to end</button>'}
     <button value="up" formnovalidate>Move up</button><button value="down" formnovalidate>Move down</button>
-    <button value="remove" formnovalidate>Remove</button><button value="" formnovalidate>Cancel</button></div></form>`;
+    <button class="dangerAction" value="remove" formnovalidate>Remove</button><button value="" formnovalidate>Cancel</button></div></form>`;
   app.append(dialog);
   dialog.onclose=()=>{
     const op=dialog.returnValue;

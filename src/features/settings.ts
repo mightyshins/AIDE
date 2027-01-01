@@ -1,3 +1,4 @@
+import { ask } from "../components/dom";
 import { app, createDialog, esc } from "../components/dom";
 import { setToast } from "../components/notifications";
 import { layoutToggleHtml } from "../components/preview";
@@ -16,7 +17,7 @@ export async function suggestIgnoreRules(projectList: ProjectInfo[]) {
       if (!project.ok || localStorage.getItem(key)) continue;
       const rules = await ui.invokeFn("project_ignore_rules", { slug: project.slug, add: false }) as string[];
       if (!rules.length) continue;
-      const dialog = createDialog();
+      const dialog = createDialog("handoff");
       dialog.style.cssText = "background:var(--row-a);color:var(--text);border:1px solid var(--muted);border-radius:8px;max-width:min(460px,90vw)";
       dialog.innerHTML = `<form method="dialog"><h2>Keep AIDE files local in ${esc(project.name)}?</h2>
         <p>Add these missing rules to .gitignore? Already tracked files stay tracked.</p>
@@ -88,7 +89,7 @@ export function bindSettings() {
   if(checklistButton) checklistButton.onclick=()=>void chooseTasks();
   const setup = app.querySelector<HTMLButtonElement>("#setupLayout");
   if (setup) setup.onclick = async () => {
-    if (!ui.invokeFn || !window.confirm(`Set up ${ui.current.name}? Create missing root files and folders and keep existing milestone folders in place. Also create handoff folders in ${ui.project.shared_root ?? "the project root"}.`)) return;
+    if (!ui.invokeFn || !(await ask(`Set up ${ui.current.name}?`, `Create missing root files and folders and keep existing milestone folders in place. Also create handoff folders in ${ui.project.shared_root ?? "the project root"}.`, "Set up"))) return;
     setup.disabled = true;
     try {
       await ui.invokeFn("setup_project_layout", { slug: ui.current.slug });

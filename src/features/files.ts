@@ -69,7 +69,7 @@ export async function receiveTabDrop(target: Element, files: [number, string][])
   try {
     if (!tab) throw new Error("Choose a destination folder.");
     if (ui.project.tabs.find(t => t.name === tab)?.readonly) throw new Error(tab + " is read-only.");
-    if (!allowPreviewChange()) return;
+    if (!(await allowPreviewChange())) return;
     let id = 0;
     await submitFiles({
       ...outgoingWorkspace(),
@@ -144,11 +144,11 @@ export function bindFiles(fileScroll: number) {
     app.querySelector<HTMLInputElement>("#showBackups")?.focus({preventScroll:true});
   };
   app.querySelectorAll<HTMLButtonElement>("[data-filetab]").forEach((b) =>
-    b.onclick = () => { if (!allowPreviewChange()) return; ui.folderQuery=""; ui.fileTab = b.dataset.filetab!; ui.fileSubdir = ""; loadTabFiles(); });
+    b.onclick = async () => { if (!(await allowPreviewChange())) return; ui.folderQuery=""; ui.fileTab = b.dataset.filetab!; ui.fileSubdir = ""; loadTabFiles(); });
   app.querySelectorAll<HTMLButtonElement>("[data-open-dir]").forEach((b) =>
-    b.onclick = () => { if (!allowPreviewChange()) return; ui.folderQuery=""; ui.fileSubdir = joinSubdir(ui.fileSubdir, b.dataset.openDir!); loadTabFiles(); });
+    b.onclick = async () => { if (!(await allowPreviewChange())) return; ui.folderQuery=""; ui.fileSubdir = joinSubdir(ui.fileSubdir, b.dataset.openDir!); loadTabFiles(); });
   const upDir = document.querySelector<HTMLButtonElement>("#upDir");
-  if (upDir) upDir.onclick = () => { if (!allowPreviewChange()) return; ui.folderQuery=""; ui.fileSubdir = parentSubdir(ui.fileSubdir); loadTabFiles(); };
+  if (upDir) upDir.onclick = async () => { if (!(await allowPreviewChange())) return; ui.folderQuery=""; ui.fileSubdir = parentSubdir(ui.fileSubdir); loadTabFiles(); };
   const fileList = app.querySelector<HTMLElement>(".fileBrowser .splitList");
   if (fileList) fileList.scrollTop = fileScroll;
   // Shared keeps its existing HTML drag handlers.

@@ -1,15 +1,14 @@
 use crate::config;
 use crate::config::{parse_and_validate, whitelist_roots, Config};
-use crate::filesystem::{ensure_inside, plain_filename, write_with_backup};
+use crate::filesystem::{ensure_inside, plain_filename, managed};
 use crate::models::{JobDraft, SavedJob};
 use crate::services::jobs;
-use crate::storage::config_dir;
 use std::path::{Path, PathBuf};
 
 pub(crate) static CONFIG_EDIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub(crate) fn editable_config(slug: &str) -> Result<(PathBuf, String, Config), String> {
-    let dir = config_dir().canonicalize().map_err(|e| e.to_string())?;
+    let dir = managed::config_root()?;
     let mut matches = Vec::new();
     for entry in std::fs::read_dir(&dir).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
@@ -327,7 +326,7 @@ fn save_job(
             }
         }
     }
-    write_with_backup(&path, &updated)
+    managed::save_config(&path, &raw, &updated)
 }
 
 pub(crate) fn add_project_folder(
@@ -389,12 +388,15 @@ pub(crate) fn add_project_folder(
     if std::fs::read_to_string(&path).map_err(|e| e.to_string())? != raw {
         return Err("Project configuration changed. Try again.".into());
     }
-    if create {
-        std::fs::create_dir(&target).map_err(|e| format!("Cannot create folder: {e}"))?;
-    }
-    if let Err(error) = write_with_backup(&path, &updated) {
-        if create && std::fs::remove_dir(&target).is_err() {
-            return Err(format!("{error}. The new folder remains on disk."));
+    let created = if create { Some(managed::new_folder(&cfg, &target)?) } else { None };
+    if let Err(error) = managed::save_config(&path, &raw, &updated) {
+        if let Some(folder) = created {
+            if std::fs::read_to_string(&path).ok().as_ref() != Some(&raw) {
+                return Err(format!("{error}. Configuration uncertain. Kept {}.", target.display()));
+            }
+            managed::undo_empty_folder(&folder).map_err(|e| {
+                format!("{error}. Could not remove {}: {e}", target.display())
+            })?;
         }
         return Err(error);
     }

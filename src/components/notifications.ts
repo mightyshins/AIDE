@@ -6,11 +6,11 @@ import { projectKey, writeLocal } from "../lib/resume";
 import { preference } from "../services/preferences";
 
 export function setToast(text: string, kind: ToastKind = "info") {
-  ui.toast = text ? { text, kind } : null;
+  ui.toast = text && text !== ui.lastUndo?.label ? { text, kind } : null;
   if (ui.toastTimer) { clearTimeout(ui.toastTimer); ui.toastTimer = null; }
   const ms = ui.toast ? toastAutoDismissMs(kind) : null;
   if (ms !== null) ui.toastTimer = setTimeout(() => {
-    ui.toast = null; ui.lastUndo = null; app.querySelector(".toast")?.remove();
+    ui.toast = null; app.querySelector(".toast:not(.undoBanner)")?.remove();
   }, ms);
 }
 
@@ -31,8 +31,10 @@ export function notificationPanel() {
 export function bindNotifications() {
   const quiet=app.querySelector<HTMLInputElement>("#quietMode");
   if(quiet) quiet.onchange=()=>{writeLocal(projectKey(ui.current.slug,"quiet"),quiet.checked);};
+  const undoClose = app.querySelector<HTMLButtonElement>("#undoClose");
+  if (undoClose) undoClose.onclick = () => { ui.lastUndo = null; undoClose.closest(".undoBanner")?.remove(); };
   const toastClose = document.querySelector<HTMLButtonElement>("#toastClose");
-  if (toastClose) toastClose.onclick = () => { setToast(""); ui.lastUndo = null; toastClose.closest(".toast")?.remove(); };
+  if (toastClose) toastClose.onclick = () => { setToast(""); toastClose.closest(".toast")?.remove(); };
   const bellBtn = document.querySelector<HTMLButtonElement>("#bellBtn");
   if (bellBtn) bellBtn.onclick = () => { ui.bellOpen = !ui.bellOpen; render(); };
   const closeBell = document.querySelector<HTMLButtonElement>("#closeBellBtn");

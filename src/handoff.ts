@@ -1,3 +1,4 @@
+import { ask } from "./components/dom";
 import { markdownEditor, bindMarkdownEditor } from "./lib/markdownEditor";
 import { renderMarkdown } from "./lib/markdown";
 import { listen } from "@tauri-apps/api/event";
@@ -93,7 +94,7 @@ export function savedBrief(key: string, original?: string): SavedBrief | null {
   } catch { return null; }
 }
 
-export function newHandoff(work: Workspace, original?: Original, capture?: {text:string; saved:()=>void}) {
+export async function newHandoff(work: Workspace, original?: Original, capture?: {text:string; saved:()=>void}) {
   if (draft || saving) return;
   const dialog = document.createElement("dialog");
   const draftScope = capture ? JSON.stringify(["quick-capture",work.key]) : work.key;
@@ -101,7 +102,7 @@ export function newHandoff(work: Workspace, original?: Original, capture?: {text
   const key = draftKey(draftScope, original?.name);
   const defaultTitle = original ? "Re: " + original.name : "";
   const changedCapture = capture && stored && stored.seed!==capture.text;
-  if(changedCapture && !window.confirm("Append this capture to the previous handoff draft? Cancel to keep both texts separate."))return;
+  if(changedCapture && !(await ask("Append capture?", "Add this capture to the previous handoff draft. Cancel keeps both texts separate.", "Append")))return;
   const initial = changedCapture ? [stored?.body,capture?.text].filter(Boolean).join("\n\n") : stored?.body ?? capture?.text ?? "";
   const pending = [...(stored?.files ?? [])];
   dialog.className = "handoff";
@@ -174,8 +175,8 @@ export function newHandoff(work: Workspace, original?: Original, capture?: {text
   titleField.oninput = persist;
   if (stored) hint.textContent = "Draft restored.";
   if (capture) persist();
-  form.querySelector<HTMLButtonElement>("#discardBrief")!.onclick = () => {
-    if (!window.confirm("Discard this draft and its attachment list?")) return;
+  form.querySelector<HTMLButtonElement>("#discardBrief")!.onclick = async () => {
+    if (!(await ask("Discard handoff draft?", (titleField.value || "Untitled draft") + "\nThe draft and its attachment list will be removed.", "Discard", true))) return;
     localStorage.removeItem(key);
     completed = true;
     dialog.close();

@@ -1,3 +1,4 @@
+import { ask } from "../components/dom";
 import { app, esc } from "../components/dom";
 import { setToast } from "../components/notifications";
 import { render } from "../core/render";
@@ -162,7 +163,7 @@ export function bindSnippets() {
   if (edit && active) edit.onclick = () => beginSnippet(active);
   const del = app.querySelector<HTMLButtonElement>("#snippetDelete");
   if (del && active) del.onclick = async () => {
-    if (!window.confirm(`Delete “${active.title}” from ${active.project || "all projects"}?`)) return;
+    if (!(await ask("Delete snippet?", `“${active.title}” from ${active.project || "all projects"}`, "Delete", true))) return;
     try {
       ui.snippets = ui.invokeFn ? await ui.invokeFn("snippets_delete", { id: active.id }) : removeSnippet(ui.snippets, active.id);
       setToast("Snippet deleted.", "success");

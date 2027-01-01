@@ -134,7 +134,7 @@ export async function refresh() {
 }
 
 export async function openTab(tab: UiTab) {
-  if (!allowPreviewChange()) return;
+  if (!(await allowPreviewChange())) return;
   if (tab === ui.tab && !ui.restoring) return;
   rememberPlace();
   const saved = readLocal<ReadingPlace>(projectKey(ui.current.slug,"place/"+tab));
@@ -192,9 +192,9 @@ export async function displayTab(tab: UiTab) {
 }
 
 export function bindNavigation() {
-  document.querySelector<HTMLSelectElement>("#picker")!.onchange = (e) => {
+  document.querySelector<HTMLSelectElement>("#picker")!.onchange = async (e) => {
     const picker = e.target as HTMLSelectElement;
-    if (!allowPreviewChange()) { picker.value = ui.current.slug; return; }
+    if (!(await allowPreviewChange())) { picker.value = ui.current.slug; return; }
     rememberPlace();
     if (picker.value === "+new" || picker.value === "+existing") {
       const importing = picker.value === "+existing";
@@ -225,10 +225,14 @@ export function bindNavigation() {
     void resumeWorkspace().then(pollJobsNotifications);
   };
   const addMilestones = app.querySelector<HTMLButtonElement>("#addMilestones");
-  if (addMilestones) addMilestones.onclick = () => {
-    const dialog = createDialog("handoff");
-    dialog.innerHTML = `<form><h2>Add milestones</h2><label>First milestone title<input required autofocus placeholder="First working version" /></label>
-      <p>The first milestone becomes current. TODO.md stays in place.</p><output role="alert"></output>
+  if (addMilestones) addMilestones.onclick = async () => {
+    if (!(await allowPreviewChange())) return;
+    const milestones = ui.project.milestones;
+    const expected = milestones.length ? milestones[milestones.length - 1].n + 1 : (ui.project.current_milestone ?? 1);
+    const dialog = createDialog("handoff milestoneForm");
+    dialog.setAttribute("aria-labelledby", "newMilestoneTitle");
+    dialog.innerHTML = `<form><h2 id="newMilestoneTitle">Add milestone M${expected}</h2><label>Title<input required autofocus placeholder="First working version" /></label>
+      <p>Creates M${expected}.md. ${milestones.length ? "The current milestone setting stays the same." : "The first milestone becomes current."}</p><output role="alert"></output>
       <div class="handoffFoot"><button type="button">Cancel</button><button type="submit" class="mini on">Create milestone</button></div></form>`;
     const slug = ui.current.slug;
     document.body.append(dialog);
@@ -236,20 +240,44 @@ export function bindNavigation() {
     dialog.querySelector("form")!.onsubmit = async event => {
       event.preventDefault();
       const submit = dialog.querySelector<HTMLButtonElement>("[type=submit]")!;
+      if (submit.disabled) return;
       submit.disabled = true;
+      dialog.oncancel = e => e.preventDefault();
+      dialog.querySelector("button")!.disabled = true;
       try {
         if (!ui.invokeFn) throw new Error("Open the desktop app to create a milestone.");
         const title = dialog.querySelector("input")!.value.trim();
-        const result = await ui.invokeFn("add_milestone", { slug, title });
+        if (!title) throw new Error("Enter a milestone title.");
+        const result = await ui.invokeFn("add_milestone", { slug, title, expected });
         dialog.close();
-        if (ui.current.slug === slug) { ui.viewing = null; ui.project = result; await openTab("checklist"); }
-      } catch (e) { dialog.querySelector("output")!.textContent = String(e); submit.disabled = false; }
+        if (ui.current.slug !== slug) return;
+        rememberPlace();
+        ui.project = result;
+        ui.viewing = expected;
+        if (!result.milestone_tab) {
+          await displayTab("checklist");
+          return;
+        }
+        ui.fileTab = result.milestone_tab;
+        ui.fileSubdir = "";
+        ui.paneHidden = false;
+        const turn = ++ui.workspaceEpoch;
+        await displayTab("files");
+        if (ui.current.slug !== slug || turn !== ui.workspaceEpoch || ui.fileTab !== result.milestone_tab || ui.fileSubdir) return;
+        await showPreview("tab", "M" + expected + ".md");
+      } catch (e) {
+        dialog.querySelector("output")!.textContent = String(e);
+        submit.disabled = false;
+        dialog.oncancel = null;
+        dialog.querySelector("button")!.disabled = false;
+        if (ui.current.slug === slug) void syncMilestones();
+      }
     };
     dialog.showModal();
   };
   const milestonePicker = document.querySelector<HTMLSelectElement>("#milestone");
-  if (milestonePicker) milestonePicker.onchange = (e) => {
-    if (!allowPreviewChange()) { milestonePicker.value = ui.viewing === null ? "" : String(ui.viewing); return; }
+  if (milestonePicker) milestonePicker.onchange = async (e) => {
+    if (!(await allowPreviewChange())) { milestonePicker.value = ui.viewing === null ? "" : String(ui.viewing); return; }
     const v = (e.target as HTMLSelectElement).value;
     ui.viewing = v === "" ? null : parseInt(v, 10); refresh();
   };
@@ -258,7 +286,7 @@ export function bindNavigation() {
 }
 
 export async function chooseTasks() {
-  if(!ui.invokeFn || !allowPreviewChange())return;
+  if(!ui.invokeFn || !(await allowPreviewChange()))return;
   const slug=ui.current.slug;
   try {
     await reviewChecklist(slug,ui.invokeFn,async()=>{

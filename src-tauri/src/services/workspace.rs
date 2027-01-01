@@ -1,12 +1,11 @@
 use crate::config::parse_and_validate;
-use crate::filesystem::{checked_folder, ensure_inside, milestone_dir, plain_filename};
+use crate::filesystem::{managed, milestone_dir, plain_filename};
 use crate::services::settings::CONFIG_EDIT;
 use crate::storage::{config_dir, load_configs};
 use serde::Serialize;
 use std::path::Path;
 
 use std::fs;
-use std::io::Write;
 
 pub(crate) async fn choose_workspace() -> Result<Option<String>, String> {
     #[cfg(windows)]
@@ -191,23 +190,6 @@ pub(crate) fn workspace_plan(
     Ok(plan)
 }
 
-fn create_text(path: &Path, text: &str) -> Result<(), String> {
-    let mut file = fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(path)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    if let Err(e) = file
-        .write_all(text.as_bytes())
-        .and_then(|_| file.sync_all())
-    {
-        drop(file);
-        let _ = fs::remove_file(path);
-        return Err(e.to_string());
-    }
-    Ok(())
-}
-
 pub(crate) fn finish_workspace(
     folder: String,
     name: String,
@@ -279,12 +261,6 @@ pub(crate) fn finish_workspace(
         }
         pending.push((src, dest));
     }
-    if create {
-        let parent = root.parent().ok_or("Choose a project folder.")?;
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        fs::create_dir(root).map_err(|e| e.to_string())?;
-    }
-    let canonical = root.canonicalize().map_err(|e| e.to_string())?;
     let mut raw = format!(
         "schema_version = 1\n\n[project]\nname = {}\nslug = {}\nroot = {}\n",
         toml::Value::String(name.into()),
@@ -319,83 +295,62 @@ pub(crate) fn finish_workspace(
     } else {
         introduction
     };
-    let (cfg, validation) = parse_and_validate(&raw)?;
+    let (_, validation) = parse_and_validate(&raw)?;
     if !validation.ok {
         return Err(validation.errors.join("\n"));
     }
+    let scope = managed::Provisioning::begin(root, create)
+        .map_err(|e| format!("Cannot prepare {}. Parent folders may remain. {e}", root.display()))?;
     for (index, (src, dest)) in pending.iter().enumerate() {
-        let result = (|| -> Result<(), String> {
-            ensure_inside(&cfg, src)?;
-            ensure_inside(&cfg, dest)?;
-            if dest.symlink_metadata().is_ok()
-                || src
-                    .symlink_metadata()
-                    .map_err(|e| e.to_string())?
-                    .file_type()
-                    .is_symlink()
-            {
-                return Err("Layout changed. Review it again.".into());
-            }
-            fs::rename(src, dest).map_err(|e| format!("Cannot rename {}: {e}", src.display()))
-        })();
-        if let Err(mut error) = result {
+        if let Err(mut error) = scope.rename(src, dest) {
             for (original, renamed) in pending[..index].iter().rev() {
-                if original.symlink_metadata().is_ok() || fs::rename(renamed, original).is_err() {
-                    error.push_str(&format!(" Original remains at {}.", renamed.display()));
+                if let Err(e) = scope.rename(renamed, original) {
+                    error.push_str(&format!(" Rollback failed for {}: {e}", renamed.display()));
                 }
             }
             return Err(error);
         }
     }
-    let kept = |entry: &str| existing.iter().any(|s| s == entry) && !renames.contains_key(entry);
-    for folder in FOLDERS {
-        if *folder == "context/milestones" && plan.milestone_folder != *folder {
-            continue;
+    let mut completed = pending.iter().map(|(_, dst)| dst.display().to_string()).collect::<Vec<_>>();
+    let provision = || -> Result<(), String> {
+        let kept = |entry: &str| existing.iter().any(|s| s == entry) && !renames.contains_key(entry);
+        for folder in FOLDERS {
+            if *folder == "context/milestones" && plan.milestone_folder != *folder {
+                continue;
+            }
+            scope.folder(folder)?;
+            completed.push(folder.to_string());
         }
-        checked_folder(&cfg, root, folder, true)?;
-    }
-    if todo == "AIDE/TODO.md" {
-        checked_folder(&cfg, root, "AIDE", true)?;
-    }
-    let starters = [
-        ("README.md", format!("# {name}\n\nDescribe the project, installation and usage for GitHub readers.\n")),
-        ("INSTRUCTIONS.md", format!("# Working in {name}\n\nStart with PROJECT.md for layout and handoffs. Keep the same base name and number each revision.\n\n## Suggested first prompt\n\n{PROMPT}\n")),
-        ("AGENTS.md", format!("# {name} assistant rules\n\nRead PROJECT.md first. Follow INSTRUCTIONS.md and consult TODO.md. Ask for approval before edits. Never overwrite another version.\n")),
-        (todo, format!("# {name}\n\n## Now\n\n- [ ] Choose the first deliverable\n\n## Capture\n")),
-    ];
-    for (entry, body) in starters {
-        if !kept(entry) && !(entry == todo && local.is_file() && todo == "AIDE/TODO.md") {
-            let path = root.join(entry);
-            ensure_inside(&cfg, &path)?;
-            create_text(&path, &body.replace("TODO.md", todo))?;
+        if todo == "AIDE/TODO.md" {
+            scope.folder("AIDE")?;
+            completed.push("AIDE".into());
         }
-    }
-    let intro = root.join("PROJECT.md");
-    ensure_inside(&cfg, &intro)?;
-    if !kept("PROJECT.md") {
-        create_text(&intro, &introduction)?;
-    } else if introduction != original && original.replace("\r\n", "\n") != introduction {
-        if root.canonicalize().map_err(|e| e.to_string())? != canonical
-            || intro
-                .symlink_metadata()
-                .map_err(|e| e.to_string())?
-                .file_type()
-                .is_symlink()
-            || fs::read_to_string(&intro).map_err(|e| e.to_string())? != original
-        {
-            return Err("PROJECT.md changed. Review it again.".into());
+        let starters = [
+            ("README.md", format!("# {name}\n\nDescribe the project, installation and usage for GitHub readers.\n")),
+            ("INSTRUCTIONS.md", format!("# Working in {name}\n\nStart with PROJECT.md for layout and handoffs. Keep the same base name and number each revision.\n\n## Suggested first prompt\n\n{PROMPT}\n")),
+            ("AGENTS.md", format!("# {name} assistant rules\n\nRead PROJECT.md first. Follow INSTRUCTIONS.md and consult TODO.md. Ask for approval before edits. Never overwrite another version.\n")),
+            (todo, format!("# {name}\n\n## Now\n\n- [ ] Choose the first deliverable\n\n## Capture\n")),
+        ];
+        for (entry, body) in starters {
+            if !kept(entry) && !(entry == todo && local.is_file() && todo == "AIDE/TODO.md") {
+                let path = root.join(entry);
+                scope.create(&path, &body.replace("TODO.md", todo))?;
+                completed.push(entry.to_owned());
+            }
         }
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let backup = root.join(format!("PROJECT.md.bak-{stamp}"));
-        let temp = root.join(format!("PROJECT.md.setup-{stamp}.tmp"));
-        create_text(&backup, &original)?;
-        create_text(&temp, &introduction)?;
-        fs::rename(temp, intro).map_err(|e| e.to_string())?;
-    }
-    let dir = config_dir();
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    create_text(&dir.join(format!("project-{slug}.toml")), &raw)
+        let intro = root.join("PROJECT.md");
+        if !kept("PROJECT.md") {
+            scope.create(&intro, &introduction)?;
+            completed.push("PROJECT.md".into());
+        } else if introduction != original && original.replace("\r\n", "\n") != introduction {
+            scope.replace_intro(&original, &introduction)?;
+            completed.push("PROJECT.md (updated with backup)".into());
+        }
+        scope.register(&slug, &raw)
+    };
+    let result = provision();
+    result.map_err(|e| format!(
+        "Workspace setup stopped at {}. Completed entries remain: {}. {e}",
+        root.display(), if completed.is_empty() { "none".into() } else { completed.join(", ") }
+    ))
 }

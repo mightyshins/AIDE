@@ -1,3 +1,4 @@
+import { ask } from "../components/dom";
 import { bindJobRows, busyJob, openLog } from "../components/actionRows";
 import { app, createDialog, esc } from "../components/dom";
 import { setToast } from "../components/notifications";
@@ -50,7 +51,7 @@ async function manageAction(name:string,remove:boolean,housekeeping:boolean) {
     dialog.innerHTML=`<form><h2 id="deleteActionTitle">Delete ${esc(name)}?</h2>
       <p>Remove this ${housekeeping?"housekeeping rule":"action"} from ${esc(ui.current.name)}. AIDE backs up the project configuration and keeps existing logs.</p>
       <output role="alert"></output>
-      <div class="handoffFoot"><button type="button" autofocus>Cancel</button><button type="submit">Delete ${housekeeping?"rule":"action"}</button></div></form>`;
+      <div class="handoffFoot"><button type="button" autofocus>Cancel</button><button type="submit" class="dangerAction">Delete ${housekeeping?"rule":"action"}</button></div></form>`;
     document.body.append(dialog);
     const cancel=dialog.querySelector("button")!;
     const submit=dialog.querySelector<HTMLButtonElement>("[type=submit]")!;
@@ -226,9 +227,9 @@ export function bindActions() {
   const addHousekeeping = app.querySelector<HTMLButtonElement>("#addHousekeeping");
   if (addHousekeeping) addHousekeeping.onclick = () => openJobForm("housekeeping");
   bindJobRows();
-  app.querySelectorAll<HTMLButtonElement>("[data-run-action]").forEach((b) => b.onclick = () => {
+  app.querySelectorAll<HTMLButtonElement>("[data-run-action]").forEach((b) => b.onclick = async () => {
     const name = b.dataset.runAction!;
-    if (b.dataset.confirm === "true" && !window.confirm(`Run ${name}?`)) return;
+    if (b.dataset.confirm === "true" && !(await ask("Run action?", `${ui.current.name} · ${name}`, "Run"))) return;
     startJob("run_action", name);
   });
   app.querySelectorAll<HTMLButtonElement>("[data-deploy-dry]").forEach((b) => b.onclick = () => {
@@ -236,10 +237,10 @@ export function bindActions() {
     ui.dryRunDone[name] = false;
     startJob("deploy_dry_run", name, () => { ui.dryRunDone[name] = true; });
   });
-  app.querySelectorAll<HTMLButtonElement>("[data-deploy-run]").forEach((b) => b.onclick = () => {
+  app.querySelectorAll<HTMLButtonElement>("[data-deploy-run]").forEach((b) => b.onclick = async () => {
     const name = b.dataset.deployRun!;
     if(busyJob(name) || !deployReady(ui.dryRunDone,name))return;
-    if (!window.confirm(`Deploy ${name}?\nOnly files newer than remote (from dry-run plan) are sent.`)) return;
+    if (!(await ask(`Deploy ${name}?`, `${ui.current.name}\nOnly newer files from the dry-run plan will be sent.`, "Deploy", true))) return;
     ui.dryRunDone[name] = false;
     startJob("deploy_run", name);
   });
@@ -249,8 +250,8 @@ export function bindActions() {
       const files: string[] = ui.invokeFn ? await ui.invokeFn("preview_housekeeping", { slug, name }) : [];
       if (slug !== ui.current.slug || !b.isConnected) return;
       if (b.dataset.confirm === "true") {
-        const dialog = createDialog("handoff");
-        dialog.innerHTML = `<form method="dialog"><h2>${esc(name)}</h2>
+        const dialog = createDialog("handoff decision");
+        dialog.innerHTML = `<form method="dialog"><h2>Run ${esc(name)}?</h2>
           <p>${files.length} matching files. Existing destinations will be skipped.</p>
           <ul class="rows" style="max-height:40vh;overflow:auto;overflow-wrap:anywhere">${files.map(f=>`<li>${esc(f)}</li>`).join("")}</ul>
           <div class="handoffFoot"><button autofocus value="cancel">Cancel</button>

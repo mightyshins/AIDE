@@ -64,6 +64,7 @@ pub(crate) struct ProjectState {
     pub(crate) agents_exists: bool,
     pub(crate) agents_preview: String,
     pub(crate) milestones: Vec<MilestoneInfo>,
+    pub(crate) milestone_tab: Option<String>,
     pub(crate) current_milestone: Option<u32>,
     pub(crate) viewing_milestone: Option<u32>,
     pub(crate) readonly_browse: bool,

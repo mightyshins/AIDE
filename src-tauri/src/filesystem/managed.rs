@@ -26,8 +26,18 @@ pub(super) fn require(target: &CheckedTarget, state: LeafState) -> Result<(), St
 }
 
 pub(crate) fn save(cfg: &Config, path: &Path, text: &str) -> Result<WriteReceipt, String> {
-    let target = managed(cfg, path)?;
-    require(&target, LeafState::File)?;
+    publish(managed(cfg, path)?, text, LeafState::File)
+}
+
+pub(crate) fn create(cfg: &Config, path: &Path, text: &str) -> Result<WriteReceipt, String> {
+    publish(managed(cfg, path)?, text, LeafState::Missing)
+}
+
+fn publish(target: CheckedTarget, text: &str, expected: LeafState) -> Result<WriteReceipt, String> {
+    if target.leaf != expected {
+        return Err(format!("Unexpected file state at {}. Refresh and retry.", target.path.display()));
+    }
+    require(&target, expected)?;
     let receipt = write_receipt(&target.path, text, Some(&target))?;
     let verify = || -> Result<(), String> {
         require(&target, LeafState::File)?;
@@ -36,8 +46,10 @@ pub(crate) fn save(cfg: &Config, path: &Path, text: &str) -> Result<WriteReceipt
         }
         Ok(())
     };
-    verify().map_err(|e| format!("Saved but verification failed: {e}. Backup: {}",
-        receipt.backup.as_deref().unwrap_or(path).display()))?;
+    verify().map_err(|e| {
+        let backup = receipt.backup.as_ref().map(|p| format!(" Backup: {}", p.display())).unwrap_or_default();
+        format!("Saved {} but verification failed: {e}.{backup}", receipt.destination.display())
+    })?;
     Ok(receipt)
 }
 
@@ -130,3 +142,167 @@ pub(crate) fn store(cfg: &Config, src: &Path, bucket: &str, name: &str) -> Resul
 pub(crate) fn restore(cfg: &Config, bucket: &str, stored: &str, dst: &Path) -> Result<MoveReceipt, String> {
     transfer(&bucket_target(cfg, bucket, stored)?, &managed(cfg, dst)?)
 }
+
+pub(crate) fn new_folder(cfg: &Config, path: &Path) -> Result<CheckedTarget, String> {
+    let target = managed(cfg, path)?;
+    require(&target, LeafState::Missing)?;
+    std::fs::create_dir(&target.path).map_err(|e| format!("Cannot create folder: {e}"))?;
+    require(&target, LeafState::Directory)
+        .map_err(|e| format!("Folder created but verification failed: {e}"))?;
+    Ok(target)
+}
+
+pub(crate) fn undo_empty_folder(target: &CheckedTarget) -> Result<(), String> {
+    require(target, LeafState::Directory)?;
+    std::fs::remove_dir(&target.path).map_err(|e| e.to_string())
+}
+
+// Only for a reviewed workspace root or the application-selected config directory.
+fn prepare_directory(path: &Path, exclusive: bool) -> Result<PathBuf, String> {
+    reject_link_components(path)?;
+    let mut missing = Vec::new();
+    for part in path.ancestors() {
+        if part.as_os_str().is_empty() { break; }
+        match part.symlink_metadata() {
+            Ok(meta) if meta.is_dir() => {
+                if exclusive && part == path { return Err("Folder already exists.".into()); }
+                break;
+            }
+            Ok(_) => return Err(format!("Expected a folder at {}", part.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing.push(part),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    for dir in missing.into_iter().rev() {
+        reject_link_components(dir)?;
+        std::fs::create_dir(dir).map_err(|e| format!("Cannot create {}: {e}", dir.display()))?;
+    }
+    reject_link_components(path)?;
+    path.canonicalize().map_err(|e| e.to_string())
+}
+
+pub(crate) fn config_root() -> Result<PathBuf, String> {
+    let dir = crate::storage::config_dir();
+    reject_link_components(&dir)?;
+    dir.canonicalize().map_err(|e| e.to_string())
+}
+
+pub(crate) fn save_config(path: &Path, original: &str, updated: &str) -> Result<(), String> {
+    let root = config_root()?;
+    if path.parent() != Some(root.as_path()) || path.extension().and_then(|s| s.to_str()) != Some("toml") {
+        return Err("Invalid project configuration path.".into());
+    }
+    let target = checked_target(RootClass::AideData, &root, path, LinkPolicy::RejectLinks)?;
+    require(&target, LeafState::File)?;
+    if std::fs::read_to_string(path).map_err(|e| e.to_string())? != original {
+        return Err("Project configuration changed. Try again.".into());
+    }
+    publish(target, updated, LeafState::File).map(|_| ())
+}
+
+pub(crate) fn seed_config(dir: &Path) -> Result<(), String> {
+    if crate::storage::appdata_config_dir().as_deref() != Some(dir) {
+        return Err("Unexpected first-run configuration folder.".into());
+    }
+    let root = prepare_directory(dir, false)?;
+    let path = root.join("example.toml");
+    let target = checked_target(RootClass::AideData, &root, &path, LinkPolicy::RejectLinks)?;
+    if target.leaf == LeafState::Missing {
+        publish(target, crate::storage::EXAMPLE_CONFIG, LeafState::Missing)?;
+    }
+    Ok(())
+}
+
+fn register_config(slug: &str, raw: &str) -> Result<(), String> {
+    plain_filename(slug)?;
+    let root = prepare_directory(&crate::storage::config_dir(), false)?;
+    let path = root.join(format!("project-{slug}.toml"));
+    let target = checked_target(RootClass::AideData, &root, &path, LinkPolicy::RejectLinks)?;
+    publish(target, raw, LeafState::Missing).map(|_| ())
+}
+
+// A short-lived capability bound to one reviewed path. Never added to whitelist_roots.
+pub(crate) struct Provisioning {
+    selected: PathBuf,
+    root: PathBuf,
+}
+
+impl Provisioning {
+    pub(crate) fn register(self, slug: &str, raw: &str) -> Result<(), String> {
+        self.check()?;
+        let cfg: Config = toml::from_str(raw).map_err(|e| e.to_string())?;
+        if cfg.project.slug != slug || Path::new(&cfg.project.root) != self.selected.as_path() {
+            return Err("Registration does not match the reviewed workspace.".into());
+        }
+        register_config(slug, raw)
+    }
+
+    pub(crate) fn begin(selected: &Path, create: bool) -> Result<Self, String> {
+        if !selected.is_absolute() || selected.parent().is_none()
+            || selected.components().any(|c| c == std::path::Component::ParentDir) {
+            return Err("Invalid workspace root.".into());
+        }
+        if !create && !selected.is_dir() { return Err("Workspace disappeared.".into()); }
+        let root = if create {
+            prepare_directory(selected, true)?
+        } else {
+            reject_link_components(selected)?;
+            selected.canonicalize().map_err(|e| e.to_string())?
+        };
+        Ok(Self { selected: selected.into(), root })
+    }
+
+    pub(crate) fn check(&self) -> Result<(), String> {
+        reject_link_components(&self.selected)?;
+        if self.selected.canonicalize().map_err(|e| e.to_string())? != self.root || !self.root.is_dir() {
+            return Err("Workspace root changed.".into());
+        }
+        Ok(())
+    }
+
+    fn target(&self, path: &Path) -> Result<CheckedTarget, String> {
+        self.check()?;
+        checked_target(RootClass::Provisioning, &self.selected, path, LinkPolicy::RejectLinks)
+    }
+
+    pub(crate) fn folder(&self, relative: &str) -> Result<(), String> {
+        let mut path = self.selected.clone();
+        for part in relative.split('/') {
+            plain_filename(part)?;
+            path.push(part);
+            let target = self.target(&path)?;
+            if target.leaf == LeafState::Missing {
+                require(&target, LeafState::Missing)?;
+                std::fs::create_dir(&target.path).map_err(|e| format!("Cannot create {}: {e}", path.display()))?;
+            }
+            require(&target, LeafState::Directory)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn rename(&self, from: &Path, to: &Path) -> Result<(), String> {
+        let src = self.target(from)?;
+        let dst = self.target(to)?;
+        if src.path.parent() != dst.path.parent() || src.leaf == LeafState::Missing {
+            return Err("Layout changed. Review it again.".into());
+        }
+        require(&src, src.leaf)?;
+        require(&dst, LeafState::Missing)?;
+        move_no_replace(&src.path, &dst.path)
+            .map_err(|e| format!("Cannot rename {} to {}: {e}", from.display(), to.display()))
+    }
+
+    pub(crate) fn create(&self, path: &Path, body: &str) -> Result<(), String> {
+        publish(self.target(path)?, body, LeafState::Missing).map(|_| ())
+    }
+
+    pub(crate) fn replace_intro(&self, original: &str, body: &str) -> Result<(), String> {
+        let target = self.target(&self.selected.join("PROJECT.md"))?;
+        require(&target, LeafState::File)?;
+        if std::fs::read_to_string(&target.path).map_err(|e| e.to_string())? != original {
+            return Err("PROJECT.md changed. Review it again.".into());
+        }
+        publish(target, body, LeafState::File).map(|_| ())
+    }
+}
+

@@ -59,7 +59,7 @@ function updateBackgroundStatus() {
     });
     bindJobRows();
   }
-  if (ui.toast && !app.querySelector(".toast")) {
+  if (ui.toast && !app.querySelector(".toast:not(.undoBanner)")) {
     const note = document.createElement("p");
     note.className = "toast toast-" + ui.toast.kind;
     note.setAttribute("role", "status");

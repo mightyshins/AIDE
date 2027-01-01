@@ -20,7 +20,7 @@ export interface NotificationInfo { id: string; kind: string; title: string; bod
 
 export interface ProjectState {
   slug: string; name: string; todo_exists: boolean; agents_exists: boolean;
-  agents_preview: string; milestones: MilestoneInfo[];
+  agents_preview: string; milestones: MilestoneInfo[]; milestone_tab?: string | null;
   current_milestone: number | null; viewing_milestone: number | null;
   readonly_browse: boolean; revision?:string; source_label: string; items: Item[];
   next: string | null; done: number; total: number; note: string;

@@ -1,7 +1,7 @@
 use crate::config::Config;
 use crate::filesystem::{
     checked_folder, ensure_inside, exchange_root, milestone_dir, plain_filename, tab_dir,
-    write_with_backup,
+    managed,
 };
 use crate::models::{
     ActionInfo, DeployInfo, HousekeepingInfo, Item, MilestoneInfo, ProjectState, TabInfo,
@@ -128,6 +128,9 @@ pub(crate) fn project_state(cfg: &Config, viewing: Option<u32>) -> ProjectState 
         todo_exists: checklist_setup::selected(cfg).0.exists(),
         agents_exists: agents.exists(),
         agents_preview,
+        milestone_tab: cfg.tabs.iter().find(|t| {
+            tab_dir(cfg, t).ok().as_deref() == Some(root.join(milestone_dir(&root)).as_path())
+        }).map(|t| t.name.clone()),
         milestones: milestone_files(&root)
             .into_iter()
             .map(|n| MilestoneInfo {
@@ -381,7 +384,7 @@ pub(crate) fn task_change(
     } else {
         change_task(&md, &op, index, target, &title)?
     };
-    write_with_backup(&path, &updated)?;
+    managed::save(&cfg, &path, &updated)?;
     *undo = if op == "undo" {
         None
     } else {
@@ -427,7 +430,7 @@ fn edit_checklist(slug: &str, milestone: Option<u32>, skip: bool) -> Result<Proj
     if md.ends_with('\n') {
         text.push('\n');
     }
-    write_with_backup(&path, &text)?;
+    managed::save(&cfg, &path, &text)?;
     Ok(project_state(&cfg, milestone))
 }
 
@@ -457,7 +460,7 @@ pub(crate) fn checklist_toggle(
     let start = offset + row.len() - row.trim_start().len() + 3;
     let end = offset + row.find(']').ok_or(changed)?;
     md.replace_range(start..end, if checked { " " } else { "x" });
-    write_with_backup(&path, &md)?;
+    managed::save(&cfg, &path, &md)?;
     Ok(project_state(&cfg, milestone))
 }
 
@@ -469,42 +472,31 @@ pub(crate) fn checklist_skip(slug: String, milestone: Option<u32>) -> Result<Pro
     edit_checklist(&slug, milestone, true)
 }
 
-pub(crate) fn add_milestone(slug: String, title: String) -> Result<ProjectState, String> {
-    use std::io::Write;
+pub(crate) fn add_milestone(slug: String, title: String, expected: Option<u32>) -> Result<ProjectState, String> {
     let cfg = find_config(&slug)?;
     let title = title.trim();
     if title.is_empty() || title.chars().any(char::is_control) {
         return Err("Enter a milestone title.".into());
     }
     let root = Path::new(&cfg.project.root);
-    if !milestone_files(root).is_empty() {
+    let folder = milestone_dir(root);
+    checked_folder(&cfg, root, folder, false)?;
+    let n = match milestone_files(root).last() {
+        Some(last) => last.checked_add(1).ok_or("No milestone numbers left.")?,
+        None => current_milestone(&cfg, root).unwrap_or(1),
+    };
+    if n == u32::MAX || expected.is_some_and(|value| value != n) {
         return Err("Milestones changed. Refresh and try again.".into());
     }
-    let dir = checked_folder(&cfg, root, milestone_dir(root), true)?;
-    let n = cfg
-        .checklist
-        .as_ref()
-        .and_then(|c| c.milestones.as_ref())
-        .map(|m| m.current)
-        .unwrap_or(1);
+    let dir = checked_folder(&cfg, root, folder, true)?;
     let path = dir.join(format!("M{n}.md"));
     ensure_inside(&cfg, &path)?;
-    let mut file = std::fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&path)
-        .map_err(|e| e.to_string())?;
-    write!(
-        file,
-        "# M{n} — {title}\n\n## Scope\n\n## Acceptance\n\n- [ ] {title}\n"
-    )
-    .map_err(|e| e.to_string())?;
-    drop(file);
-    Ok(project_state(&cfg, None))
+    let body = format!("# M{n} — {title}\n\n## Scope\n\n## Acceptance\n\n- [ ] {title}\n");
+    managed::create(&cfg, &path, &body)?;
+    Ok(project_state(&cfg, Some(n)))
 }
 
 pub(crate) fn capture_note(slug: String, title: String, body: String) -> Result<String, String> {
-    use std::io::Write;
     let cfg = find_config(&slug)?;
     let root = PathBuf::from(&cfg.project.root);
     let folder = root.join("drafts");
@@ -528,10 +520,7 @@ pub(crate) fn capture_note(slug: String, title: String, body: String) -> Result<
             }
         })
         .collect();
-    if !folder.exists() {
-        std::fs::create_dir(&folder).map_err(|e| e.to_string())?;
-    }
-    ensure_inside(&cfg, &folder)?;
+    checked_folder(&cfg, &root, "drafts", true)?;
     let content = format!("# {title}\n\n{body}\n");
     for i in 1..=1000 {
         let name = if i == 1 {
@@ -542,23 +531,10 @@ pub(crate) fn capture_note(slug: String, title: String, body: String) -> Result<
         plain_filename(&name)?;
         let path = folder.join(&name);
         ensure_inside(&cfg, &path)?;
-        let mut file = match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(file) => file,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e.to_string()),
-        };
-        if let Err(e) = file
-            .write_all(content.as_bytes())
-            .and_then(|_| file.sync_all())
-        {
-            drop(file);
-            let _ = std::fs::remove_file(&path);
-            return Err(e.to_string());
+        if path.try_exists().map_err(|e| e.to_string())? {
+            continue;
         }
+        managed::create(&cfg, &path, &content)?;
         return Ok(name);
     }
     Err("Choose another note title.".into())
@@ -580,9 +556,9 @@ pub(crate) fn quick_capture(slug: String, text: String) -> Result<ProjectState, 
         checked_folder(&cfg, Path::new(&cfg.project.root), "AIDE", true)?;
     }
     ensure_inside(&cfg, &todo)?;
-    let md = match std::fs::read_to_string(&todo) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+    let (md, existing) = match std::fs::read_to_string(&todo) {
+        Ok(text) => (text, true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (String::new(), false),
         Err(e) => return Err(e.to_string()),
     };
     let item = format!("- [ ] {clean}");
@@ -619,6 +595,11 @@ pub(crate) fn quick_capture(slug: String, text: String) -> Result<ProjectState, 
             lines.insert(at, item);
         }
     }
-    write_with_backup(&todo, &(lines.join("\n") + "\n"))?;
+    let updated = lines.join("\n") + "\n";
+    if existing {
+        managed::save(&cfg, &todo, &updated)?;
+    } else {
+        managed::create(&cfg, &todo, &updated)?;
+    }
     Ok(project_state(&cfg, None))
 }

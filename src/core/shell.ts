@@ -73,7 +73,8 @@ export function renderWorkspace() {
       <option value="${todoView}" ${ui.viewing===todoView?"selected":""}>TODO.md</option>
       <option value="" ${ui.viewing === null ? "selected" : ""}>Current${ui.project.current_milestone ? ` (M${ui.project.current_milestone})` : ""}</option>
       ${ui.project.milestones.map((m) => `<option value="${m.n}" ${ui.viewing === m.n ? "selected" : ""}>${esc(m.label)}${m.current ? " · current" : ""}</option>`).join("")}
-    </select>` : `<button id="addMilestones">+ Add milestones</button>`}
+    </select>` : ""}
+    <button id="addMilestones">+ Add milestone</button>
     <div class="headerNow"><span class="label">NOW</span> ${esc(nowText(ui.jobs))}</div>
     <button id="focusMode" aria-pressed="${preference("focus")}">${preference("focus")?"Exit focus":"Focus"}</button>
     <button id="resumeNote" aria-expanded="${!!readLocal<string>(projectKey(ui.current.slug,"leftOff"))}">Where I left off</button>
@@ -101,7 +102,8 @@ export function renderWorkspace() {
     <button id="captureBtn">Capture</button>
   </div>
   ${ui.loading ? `<p class="status loading" role="status" aria-live="polite"><span class="spinner" aria-hidden="true"></span>${esc(ui.loading)}</p>` : ""}
-  ${ui.toast ? `<p class="toast toast-${ui.toast.kind}" role="${ui.toast.kind === "error" ? "alert" : "status"}">${esc(ui.toast.text)}${ui.lastUndo ? ` <button class="mini" id="undoBtn">Undo</button>` : ""} <button class="mini" id="toastClose" aria-label="Dismiss">✕</button></p>` : ""}
+  ${ui.lastUndo ? `<p class="toast toast-success undoBanner" role="status">${esc(ui.lastUndo.label)} <button class="mini" id="undoBtn">Undo</button> <button class="mini" id="undoClose" aria-label="Dismiss Undo">✕</button></p>` : ""}
+  ${ui.toast ? `<p class="toast toast-${ui.toast.kind}" role="${ui.toast.kind === "error" ? "alert" : "status"}">${esc(ui.toast.text)} <button class="mini" id="toastClose" aria-label="Dismiss">✕</button></p>` : ""}
   ${ui.current.errors.length ? `<p class="err">${ui.current.errors.map(esc).join("<br>")}</p>` : ""}
   ${ui.current.warnings.length ? `<p class="warn">${ui.current.warnings.map(esc).join("<br>")}</p>` : ""}
   <nav class="tabs" role="tablist">

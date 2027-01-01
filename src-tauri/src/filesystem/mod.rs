@@ -91,6 +91,7 @@ pub(crate) enum RootClass {
     Shared,
     AideData,
     ExternalReadOnly,
+    Provisioning,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -274,6 +275,9 @@ fn write_receipt(path: &Path, text: &str, target: Option<&CheckedTarget>) -> Res
     let parent = path.parent().ok_or_else(|| "File has no parent directory.".to_string())?;
     let name = path.file_name().ok_or_else(|| "File has no name.".to_string())?.to_string_lossy().to_string();
     let backup = match std::fs::symlink_metadata(path) {
+        Ok(_) if target.is_some_and(|t| t.leaf == LeafState::Missing) => {
+            return Err(format!("{} already exists.", path.display()));
+        }
         Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => {
             let (bak, mut backup_file) = reserve_backup(path)?;
             let backup_result = (|| {
@@ -282,13 +286,19 @@ fn write_receipt(path: &Path, text: &str, target: Option<&CheckedTarget>) -> Res
                 backup_file.sync_all().map_err(|e| format!("Backup sync failed: {e}"))
             })();
             if let Err(e) = backup_result {
-                let _ = std::fs::remove_file(&bak);
+                drop(backup_file);
+                if let Err(cleanup) = reject_link_components(&bak)
+                    .and_then(|_| std::fs::remove_file(&bak).map_err(|err| err.to_string()))
+                {
+                    return Err(format!("{e}. Check partial backup {}: {cleanup}", bak.display()));
+                }
                 return Err(e);
             }
             Some(bak)
         }
         Ok(_) => return Err("Write target must be a regular file.".into()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound && target.is_none() => None,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+            && target.map_or(true, |t| t.leaf == LeafState::Missing) => None,
         Err(e) => return Err(format!("Cannot inspect write target: {e}")),
     };
     let (tmp, mut file) = create_unique_temp(parent, &name)?;
@@ -299,7 +309,7 @@ fn write_receipt(path: &Path, text: &str, target: Option<&CheckedTarget>) -> Res
         reject_link_components(path)?;
         reject_link_components(&tmp)?;
         if let Some(checked) = target {
-            managed::require(checked, LeafState::File)?;
+            managed::require(checked, checked.leaf)?;
         }
         if backup.is_some() {
             replace_file_atomic(&tmp, path)?;
@@ -308,10 +318,14 @@ fn write_receipt(path: &Path, text: &str, target: Option<&CheckedTarget>) -> Res
         }
         Ok(WriteReceipt { destination: path.to_path_buf(), backup: backup.clone(), bytes: text.len() as u64 })
     })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    result
+    result.map_err(|error: String| {
+        let cleanup = reject_link_components(&tmp)
+            .and_then(|_| std::fs::remove_file(&tmp).map_err(|e| e.to_string()));
+        match cleanup {
+            Ok(()) => error,
+            Err(e) => format!("{error}. Check temporary file {}: {e}", tmp.display()),
+        }
+    })
 }
 
 pub(crate) fn milestone_dir(root: &Path) -> &'static str {
@@ -362,7 +376,7 @@ pub(crate) fn checked_folder(
             Ok(_) => (),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 if create {
-                    std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
+                    managed::new_folder(cfg, &dir)?;
                 } else {
                     continue;
                 }

@@ -1,3 +1,4 @@
+import { ask } from "./dom";
 import { app, createDialog, esc } from "./dom";
 import { replyControls } from "./mail";
 import { setToast } from "./notifications";
@@ -26,9 +27,9 @@ function localEditKey() {
 
 export function dirtyPreview() { return !!ui.preview && hasUnsavedEdits("edit", editorValue(), ui.preview.text); }
 
-export function allowPreviewChange() {
+export async function allowPreviewChange() {
   if (!dirtyPreview()) return true;
-  if (ui.unsavedLocally) return window.confirm("Draft storage failed. Discard unsaved changes?");
+  if (ui.unsavedLocally) return ask("Discard unsaved changes?", "Draft storage failed. Changes to " + (ui.preview?.title ?? "this file") + " will be lost.", "Discard", true);
   return true;
 }
 
@@ -65,7 +66,7 @@ export async function showPreview(kind: "tab" | "shared", name: string) {
   const location = kind === "tab" ? ui.fileTab : ui.sharedFolder;
   if (kind === "shared") {
     if (ui.unsavedLocally && dirtyPreview()
-        && !window.confirm("Discard unsaved edits?")) return;
+        && !(await ask("Discard unsaved edits?", ui.preview?.title ?? "Current file", "Discard", true))) return;
     ui.preview = null;
   }
   ui.previewCtx = { kind, location, name };
@@ -103,7 +104,7 @@ function showAgentsPreview() {
   render();
 }
 
-export function closePreview(confirmUnsaved = true) {
+export async function closePreview(confirmUnsaved = true) {
   const origin = ui.previewCtx;
   if (ui.fileModal && ui.tab === "files") {
     ui.fileModal = false;
@@ -115,7 +116,7 @@ export function closePreview(confirmUnsaved = true) {
   if (!ui.preview) return;
 
   if (confirmUnsaved && ui.unsavedLocally && dirtyPreview()
-      && !window.confirm("Discard unsaved edits?")) return;
+      && !(await ask("Discard unsaved edits?", ui.preview?.title ?? "Current file", "Discard", true))) return;
   ui.preview = null; ui.previewCtx = null; ui.previewMode = "source";
   render();
   focusPreviewOrigin(origin);
@@ -247,7 +248,7 @@ export function bindPreview() {
       const name = b.dataset.previewName!;
       if (ui.tab !== "files") return showPreview(b.dataset.previewKind as "tab" | "shared", name);
       clearTimeout(ui.pendingFileClick);
-      const open = (modal: boolean) => {
+      const open = async (modal: boolean) => {
         if (!b.isConnected) return;
         if (ui.previewCtx?.name === name && ui.preview) {
           ui.previewJustOpened = modal;
@@ -258,7 +259,7 @@ export function bindPreview() {
         }
 
         if (ui.unsavedLocally && dirtyPreview()
-            && !window.confirm("Discard unsaved edits?")) return;
+            && !(await ask("Discard unsaved edits?", ui.preview?.title ?? "Current file", "Discard", true))) return;
         ui.fileModal = modal;
         if (!modal) ui.paneHidden = false;
         ui.preview = null;
@@ -327,8 +328,8 @@ export function bindPreview() {
   const openAgents = document.querySelector<HTMLButtonElement>("#openAgentsBtn");
   if (openAgents) openAgents.onclick = () => showAgentsPreview();
   const discard = app.querySelector<HTMLButtonElement>("#discardLocalEdit");
-  if (discard && ui.preview) discard.onclick = () => {
-    if (!ui.preview || !window.confirm("Discard this local draft and return to the saved file?")) return;
+  if (discard && ui.preview) discard.onclick = async () => {
+    if (!ui.preview || !(await ask("Discard local draft?", "Return to the saved version of " + ui.preview.title + "?", "Discard", true))) return;
     if (!writeLocal(localEditKey(), null)) { setToast("Cannot discard the saved draft.", "error"); render(); return; }
     previewDrafts.delete(ui.preview);
     ui.unsavedLocally = false; render();

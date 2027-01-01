@@ -1,3 +1,4 @@
+import { ask } from "../components/dom";
 import { app, createDialog, esc } from "../components/dom";
 import { fileRows } from "../components/fileRows";
 import { folderBadge, linksFor, syncMail } from "../components/mail";
@@ -44,7 +45,7 @@ function wireReplies() {
   };
   app.querySelectorAll<HTMLButtonElement>("[data-reply-file]").forEach(button => {
     button.onclick = async () => {
-      if (!allowPreviewChange()) return;
+      if (!(await allowPreviewChange())) return;
       const folder = button.dataset.replyFolder as SharedFolder;
       const name = button.dataset.replyFile!;
       const slug = ui.current.slug;
@@ -153,9 +154,9 @@ export function bindShared(mailScroll: number) {
     });
   }
   app.querySelectorAll<HTMLButtonElement>("[data-shared]").forEach((b) =>
-    b.onclick = () => {
+    b.onclick = async () => {
       if (ui.unsavedLocally && dirtyPreview()
-          && !window.confirm("Discard unsaved edits?")) return;
+          && !(await ask("Discard unsaved edits?", ui.preview?.title ?? "Current file", "Discard", true))) return;
       ui.mailFilter="All"; ui.sharedFolder = b.dataset.shared as SharedFolder; loadShared();
     });
   app.querySelectorAll<HTMLButtonElement>("[data-move-name]").forEach((b) =>

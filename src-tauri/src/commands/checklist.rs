@@ -38,8 +38,8 @@ pub fn checklist_skip(slug: String, milestone: Option<u32>) -> Result<ProjectSta
 }
 
 #[tauri::command]
-pub fn add_milestone(slug: String, title: String) -> Result<ProjectState, String> {
-    crate::services::checklist::add_milestone(slug, title)
+pub fn add_milestone(slug: String, title: String, expected: Option<u32>) -> Result<ProjectState, String> {
+    crate::services::checklist::add_milestone(slug, title, expected)
 }
 
 #[tauri::command]

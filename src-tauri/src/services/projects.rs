@@ -1,6 +1,6 @@
 use crate::config::Config;
 use crate::filesystem::{
-    checked_folder, ensure_inside, exchange_root, milestone_dir, write_with_backup, SHARED_FOLDERS,
+    checked_folder, ensure_inside, exchange_root, milestone_dir, managed, SHARED_FOLDERS,
 };
 use crate::models::{ProjectInfo, ProjectState};
 use crate::services::checklist::project_state;
@@ -93,7 +93,8 @@ pub(crate) fn project_ignore_rules(slug: String, add: bool) -> Result<Vec<String
         return Ok(rules);
     }
     let path = ignore_target(&cfg)?;
-    let mut raw = if path.exists() {
+    let existing = path.try_exists().map_err(|e| e.to_string())?;
+    let mut raw = if existing {
         std::fs::read_to_string(&path).map_err(|e| e.to_string())?
     } else {
         String::new()
@@ -116,7 +117,11 @@ pub(crate) fn project_ignore_rules(slug: String, add: bool) -> Result<Vec<String
     raw.push_str(newline);
     raw.push_str(&rules.join(newline));
     raw.push_str(newline);
-    write_with_backup(&path, &raw)?;
+    if existing {
+        managed::save(&cfg, &path, &raw)?;
+    } else {
+        managed::create(&cfg, &path, &raw)?;
+    }
     Ok(vec![])
 }
 pub(crate) fn setup_project_layout(slug: String) -> Result<(), String> {
@@ -125,8 +130,25 @@ pub(crate) fn setup_project_layout(slug: String) -> Result<(), String> {
     if !root.is_dir() {
         return Err("Project root is missing.".into());
     }
-    if checklist_setup::selected(&cfg).1 == "AIDE/TODO.md" {
-        checked_folder(&cfg, root, "AIDE", true)?;
+    let mut created = Vec::new();
+    setup_layout(&cfg, root, &mut created).map_err(|e| format!(
+        "Setup stopped at {}. Created entries remain: {}. {e}", root.display(),
+        if created.is_empty() { "none".to_owned() } else { created.join(", ") }
+    ))
+}
+
+fn setup_layout(cfg: &Config, root: &Path, created: &mut Vec<String>) -> Result<(), String> {
+    let mut prepare = |base: &Path, folder: &str| -> Result<(), String> {
+        let path = checked_folder(cfg, base, folder, false)?;
+        if !path.try_exists().map_err(|e| e.to_string())? {
+            checked_folder(cfg, base, folder, true)
+                .map_err(|e| format!("Check {} and its parent folders: {e}", path.display()))?;
+            created.push(path.display().to_string());
+        }
+        Ok(())
+    };
+    if checklist_setup::selected(cfg).1 == "AIDE/TODO.md" {
+        prepare(root, "AIDE")?;
     }
     for folder in [
         "incoming",
@@ -143,11 +165,11 @@ pub(crate) fn setup_project_layout(slug: String) -> Result<(), String> {
         if folder == "context/milestones" && milestone_dir(root) != folder {
             continue;
         }
-        checked_folder(&cfg, root, folder, true)?;
+        prepare(root, folder)?;
     }
     if cfg.shared.is_some() {
         for folder in SHARED_FOLDERS {
-            checked_folder(&cfg, Path::new(&exchange_root(&cfg)), folder, true)?;
+            prepare(Path::new(&exchange_root(cfg)), folder)?;
         }
     }
     for (name, body) in [
@@ -166,19 +188,16 @@ pub(crate) fn setup_project_layout(slug: String) -> Result<(), String> {
         ("TODO.md", "# TODO\n\n## Now\n\n## Capture\n"),
     ] {
         let path = if name == "TODO.md" {
-            checklist_setup::selected(&cfg).0
+            checklist_setup::selected(cfg).0
         } else {
             root.join(name)
         };
-        ensure_inside(&cfg, &path)?;
-        if !path.exists() {
-            use std::io::Write;
-            let mut file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path)
-                .map_err(|e| e.to_string())?;
-            file.write_all(body.as_bytes()).map_err(|e| e.to_string())?;
+        ensure_inside(cfg, &path)?;
+        if !path.try_exists().map_err(|e| e.to_string())? {
+            managed::create(cfg, &path, body).map_err(|e| format!("{}: {e}", path.display()))?;
+            created.push(path.display().to_string());
+        } else if !path.is_file() {
+            return Err(format!("Expected a file at {}", path.display()));
         }
     }
     Ok(())

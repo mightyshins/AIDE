@@ -25,7 +25,7 @@ function documentToken(doc:DocumentRef) {
 }
 
 async function openDocument(doc:DocumentRef) {
-  if(!allowPreviewChange()) return;
+  if(!(await allowPreviewChange())) return;
   const slug=ui.current.slug;
   try {
     if(doc.slug!==slug || typeof doc.name!=="string" || typeof doc.subdir!=="string") throw Error("Document belongs to another project or link is invalid.");
@@ -53,7 +53,7 @@ async function openDocument(doc:DocumentRef) {
 
 async function openOriginal(name:string) {
   const slug=ui.current.slug;
-  if(!ui.invokeFn || !allowPreviewChange()) return;
+  if(!ui.invokeFn || !(await allowPreviewChange())) return;
   try {
     const matches:DocumentRef[]=[];
     for(const folder of SHARED_FOLDERS.filter(f=>!f.startsWith("outgoing"))) {
@@ -77,8 +77,8 @@ export function bindDocuments() {
     next?.focus({preventScroll:true});
     next?.setSelectionRange(pos,pos);
   };
-  app.querySelectorAll<HTMLButtonElement>("[data-crumb]").forEach(b=>b.onclick=()=>{
-    if(!allowPreviewChange())return;
+  app.querySelectorAll<HTMLButtonElement>("[data-crumb]").forEach(b=>b.onclick=async ()=>{
+    if(!(await allowPreviewChange()))return;
     ui.fileSubdir=ui.fileSubdir.split("/").slice(0,Number(b.dataset.crumb)).join("/");
     ui.folderQuery=""; void loadTabFiles();
   });

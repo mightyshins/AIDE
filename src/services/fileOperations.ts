@@ -1,3 +1,4 @@
+import { ask, showError } from "../components/dom";
 import { createDialog, esc } from "../components/dom";
 import { syncMail } from "../components/mail";
 import { setToast } from "../components/notifications";
@@ -45,22 +46,12 @@ export async function moveShared(name: string, dest: SharedFolder, confirm = tru
   if (record && !sharedMoveTargets(ui.sharedFolder).includes(dest)) {
     setToast("Choose a valid destination for this folder.", "error"); render(); return;
   }
-  if (confirm && dest === "approved") {
-    const slug = ui.current.slug, folder = ui.sharedFolder;
-    const dialog = createDialog("handoff");
-    dialog.setAttribute("aria-labelledby", "approvalHeading");
-    dialog.innerHTML = `<form method="dialog"><h2 id="approvalHeading">Confirm approval</h2>
-      <p>Approve <strong>${esc(name)}</strong> and move it to Approved?</p>
-      <div class="handoffFoot"><button value="cancel" autofocus>Cancel</button>
-        <button value="approve" class="mini on">Approve</button></div></form>`;
-    document.body.append(dialog);
-    const approved = await new Promise<boolean>(resolve => {
-      dialog.onclose = () => { resolve(dialog.returnValue === "approve"); };
-      dialog.showModal();
-    });
-    if (!approved || ui.current.slug !== slug || ui.sharedFolder !== folder) return;
-  } else if (confirm && !window.confirm(`${moveLabel(dest)}: ${name}\n${ui.sharedFolder} → ${dest}?`)) return;
-  const from = ui.sharedFolder;
+  const from = ui.sharedFolder, project = ui.current.slug;
+  if (confirm) {
+    const verb = from === dest + "/read" ? "Mark as unread" : moveLabel(dest);
+    if (!(await ask(verb + "?", name + "\n" + from + " → " + dest, verb))) return;
+    if (project !== ui.current.slug || from !== ui.sharedFolder) return;
+  }
   try {
     if (ui.invokeFn) {
       const slug = ui.current.slug;
@@ -92,17 +83,8 @@ export async function moveTabFile(name: string, destTab: string) {
   const readonly = ui.project.tabs.find(t => (t.name === from || t.name === destTab) && t.readonly);
   if (readonly) { setToast(readonly.name + " is read-only.", "error"); render(); return; }
   if (dirtyPreview()) { setToast("Save or discard the draft before moving files.", "error"); render(); return; }
-  {
-    const dialog = createDialog("handoff");
-    dialog.innerHTML = `<form method="dialog"><h2>Move ${esc(name)}?</h2>
-      <p>${esc([from,subdir].filter(Boolean).join("/"))} → ${esc(destTab)}</p>
-      <div class="handoffFoot"><button value="cancel" autofocus>Cancel</button>
-      <button value="move" class="mini on">Move</button></div></form>`;
-    document.body.append(dialog);
-    dialog.showModal();
-    await new Promise<void>(resolve => dialog.onclose = () => resolve());
-    if (dialog.returnValue !== "move" || slug !== ui.current.slug || from !== ui.fileTab || subdir !== ui.fileSubdir) return;
-  }
+  if (!(await ask("Move file?", name + "\n" + [from, subdir].filter(Boolean).join("/") + " → " + destTab, "Move"))) return;
+  if (slug !== ui.current.slug || from !== ui.fileTab || subdir !== ui.fileSubdir) return;
   try {
     if (ui.invokeFn) {
       const files = await ui.invokeFn("move_tab_file", {slug, tab:from, name, destTab, subdir});
@@ -135,13 +117,16 @@ export async function renameFile(kind: "tab" | "shared", name: string, newName: 
     if (record) ui.lastUndo = { label: `Renamed ${name} → ${newName}.`,
       undo: { type: "rename", kind, location, from: name, to: newName } };
     setToast(`Renamed ${name} → ${newName}.`, "success");
-  } catch (e) { setToast(String(e), "error"); }
+  } catch (e) { if (!record) throw e; await showError("Rename failed", name + " → " + newName + "\n" + String(e)); }
   render();
 }
 
 export async function archiveFile(kind: "tab" | "shared", name: string, bucket: "archive" | "trash") {
-  if (!window.confirm(`${bucket === "trash" ? "Trash" : "Archive"} ${name}? Recoverable via Undo.`)) return;
   const location = kind === "tab" ? ui.fileTab : ui.sharedFolder;
+  const slug = ui.current.slug;
+  const verb = bucket === "trash" ? "Trash" : "Archive";
+  if (!(await ask(verb + " file?", location + "/" + name + "\nYou can restore it with Undo.", verb, bucket === "trash"))) return;
+  if (slug !== ui.current.slug || location !== (kind === "tab" ? ui.fileTab : ui.sharedFolder)) return;
   try {
     let stored: string;
     if (ui.invokeFn) {

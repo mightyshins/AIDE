@@ -1,5 +1,5 @@
 use crate::config::{parse_and_validate, Config};
-use crate::filesystem::{checked_folder, ensure_inside, write_with_backup};
+use crate::filesystem::{checked_folder, ensure_inside, managed};
 use crate::services::checklist::parse_items;
 use crate::services::settings::{editable_config, CONFIG_EDIT};
 use crate::storage::find_config;
@@ -153,10 +153,14 @@ pub(crate) fn choose_checklist(
         if before.ends_with('\n') {
             text.push_str(nl);
         }
-        write_with_backup(&target, &text)?;
+        if files[dest].is_some() {
+            managed::save(&cfg, &target, &text)?;
+        } else {
+            managed::create(&cfg, &target, &text)?;
+        }
     }
     if updated != raw {
-        write_with_backup(&path, &updated)
+        managed::save_config(&path, &raw, &updated)
             .map_err(|e| format!("Checklist saved. Could not switch configuration: {e}"))?;
     }
     Ok(())

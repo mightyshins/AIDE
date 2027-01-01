@@ -47,3 +47,15 @@
   .sharedWorkspace .mailList { padding:10px; }
   .handoff { padding:14px; }
 }
+
+dialog.handoff.decision { width:min(460px,92vw); padding:24px; box-shadow:0 12px 44px #0004; }
+.decision p { margin:0; white-space:pre-line; overflow-wrap:anywhere; line-height:1.5; }
+.decision .handoffFoot { justify-content:flex-end; flex-wrap:wrap; }
+.decision button, .milestoneForm button { padding:8px 15px; min-height:38px; font-size:inherit; }
+dialog button.dangerAction { background:#a32131; border-color:#a32131; color:white; }
+dialog button.dangerAction:hover { background:#801525; }
+dialog button:focus-visible { outline:3px solid var(--accent); outline-offset:3px; }
+dialog.handoff.milestoneForm { width:min(480px,92vw); }
+.milestoneForm p { margin:0; line-height:1.5; }
+.milestoneForm input { margin-top:4px; padding:10px; }
+#addMilestones { white-space:nowrap; }

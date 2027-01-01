@@ -1,3 +1,4 @@
+import { ask } from "./components/dom";
 import { invoke } from "@tauri-apps/api/core";
 
 interface Plan {
@@ -106,7 +107,7 @@ export function newWorkspace(activate: (slug: string) => Promise<void>, importin
         if (!field.disabled) renames[field.dataset.renameEntry!] = field.value.trim();
       }
       const summary = Object.entries(renames).map(([entry, target]) => entry + " → " + target).join("\n");
-      if (summary && !window.confirm("Rename these originals and create standard replacements on Finish?\n" + summary)) return;
+      if (summary && !(await ask("Review workspace renames", "Finish will rename these originals and create standard replacements.\n" + summary, "Continue", true))) return;
       if (previouslyRenamed && !renames["PROJECT.md"]) intro.value = plan.introduction;
       if (!previouslyRenamed && renames["PROJECT.md"]) intro.value = "# " + name.value.trim() + "\n\n## Introduction\n\nDescribe the project and its goals.\n\nRead INSTRUCTIONS.md for the workflow.\n";
       show(2); return;
