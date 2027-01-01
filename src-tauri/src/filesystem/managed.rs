@@ -153,7 +153,7 @@ pub(crate) fn undo_empty_folder(target: &CheckedTarget) -> Result<(), String> {
 }
 
 // Only for a reviewed workspace root or the application-selected config directory.
-fn prepare_directory(path: &Path, exclusive: bool) -> Result<PathBuf, String> {
+pub(super) fn prepare_directory(path: &Path, exclusive: bool) -> Result<PathBuf, String> {
     reject_link_components(path)?;
     let mut missing = Vec::new();
     for part in path.ancestors() {

@@ -3,6 +3,7 @@ mod config;
 mod filesystem;
 mod models;
 mod notifications;
+mod operations;
 mod platform;
 mod provenance;
 mod services;

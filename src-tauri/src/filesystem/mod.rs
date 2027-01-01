@@ -1,5 +1,6 @@
 use crate::config;
 pub(crate) mod managed;
+pub(crate) mod journal;
 mod movement;
 use crate::config::{whitelist_roots, Config};
 use crate::storage::data_dir;
