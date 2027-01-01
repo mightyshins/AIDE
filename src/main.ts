@@ -1,12 +1,13 @@
 import "./style.css";
 import { setToast } from "./components/notifications";
 import { installEvents } from "./core/events";
-import { resumeWorkspace } from "./core/navigation";
+import { resumeWorkspace, syncMilestones } from "./core/navigation";
 import { render } from "./core/render";
 import { renderWorkspace, tick } from "./core/shell";
 import { ui } from "./core/state";
 import { type ProjectInfo } from "./core/types";
 import { suggestIgnoreRules } from "./features/settings";
+import { receiveTabDrop } from "./features/files";
 import { outgoingWorkspace } from "./features/shared";
 import { installDrops } from "./handoff";
 import { setSnippetSource } from "./lib/markdownEditor";
@@ -28,7 +29,7 @@ async function init() {
     ui.snippets = await ui.invokeFn!("snippets_list") as Snippet[];
     await resumeWorkspace();
     await pollJobsNotifications();
-    void installDrops(() => ui.tab === "shared" ? outgoingWorkspace() : null).catch(e => {
+    void installDrops(() => ui.tab === "shared" ? outgoingWorkspace() : null, receiveTabDrop).catch(e => {
       setToast(String(e), "error"); render();
     });
     await suggestIgnoreRules(list);
@@ -41,4 +42,5 @@ applySettings();
 render();
 setInterval(tick, 1000);
 setInterval(pollJobsNotifications, 15000);
+setInterval(syncMilestones, 15000);
 void init();

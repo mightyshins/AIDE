@@ -43,7 +43,7 @@ function renameConflict(original: string) {
     };
   });
 }
-async function submitFiles(work: Workspace, files: Attachment[], title?: string, body?: string, replyTo?: string) {
+export async function submitFiles(work: Workspace, files: Attachment[], title?: string, body?: string, replyTo?: string) {
   if (saving) throw new Error("An Outgoing copy is already in progress.");
   saving = true;
   try {
@@ -279,21 +279,35 @@ export async function receiveFiles(work: Workspace, items: Attachment[]) {
   } catch (e) { work.message(String(e), true); }
 }
 
-export async function installDrops(workspace: () => Workspace | null) {
+export async function installDrops(workspace: () => Workspace | null,
+  filesDrop: (target: Element, files: [number, string][]) => Promise<void>) {
+  let hovered: Element | null = null;
+  function highlightFolder(el: Element | null) {
+    hovered?.classList.remove("receiving");
+    hovered = el;
+    hovered?.classList.add("receiving");
+  }
   const target = () => draft?.dialog.querySelector(".dropHint") ?? document.querySelector("#outgoingList");
   const highlight = (on: boolean) => target()?.classList.toggle("receiving", on);
   await listen<[number, number, [number, string][]]>("handoff-drop", ({ payload: [x, y, files] }) => {
     highlight(false);
-    const work = workspace();
-    if (saving || !work || !files.length || document.querySelector("dialog[open]:not(.handoff),.modalBackdrop")) return;
+    highlightFolder(null);
+    if (saving || !files.length || document.querySelector("dialog[open]:not(.handoff),.modalBackdrop")) return;
     const el = document.elementFromPoint(x / window.devicePixelRatio, y / window.devicePixelRatio);
-    if (!draft && !el?.closest("#outgoingList,[data-shared=outgoing]")) return;
+    const folder = el?.closest("[data-drop-tab],[data-open-dir],.fileBrowser");
+    if (!draft && folder && !document.querySelector("dialog[open]")) {
+      void filesDrop(folder, files);
+      return;
+    }
+    const work = workspace();
+    if (!work || (!draft && !el?.closest("#outgoingList,[data-shared=outgoing]"))) return;
     void receiveFiles(work, files.map(([token, name]) => ({ token, name })));
   });
   await getCurrentWindow().onDragDropEvent(({ payload }) => {
-    if (payload.type === "leave" || payload.type === "drop") { highlight(false); return; }
+    if (payload.type === "leave" || payload.type === "drop") { highlight(false); highlightFolder(null); return; }
     const { x, y } = payload.position;
     const el = document.elementFromPoint(x / window.devicePixelRatio, y / window.devicePixelRatio);
+    highlightFolder(draft ? null : el?.closest("[data-drop-tab],[data-open-dir],.fileBrowser") ?? null);
     highlight(!!draft || !!el?.closest("#outgoingList"));
   });
 }

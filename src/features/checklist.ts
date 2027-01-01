@@ -35,7 +35,7 @@ async function act(cmd: string, args: Record<string, unknown>, demo: () => strin
   render();
 }
 
-function taskKey() { return projectKey(ui.current.slug, "tasks/"+ui.project.source_label); }
+export function taskKey() { return projectKey(ui.current.slug, "tasks/"+ui.project.source_label); }
 
 function taskView() {
   return readLocal<TaskView>(taskKey()) ?? { filter:"Open", query:"", top:0 };
@@ -61,7 +61,7 @@ function taskPanel() {
   return `<div class="chips taskBar"><strong>${ui.project.total-ui.project.done} remaining</strong>
     ${["Open","Completed","All"].map(f=>`<button class="chip" data-filter-task="${f}" aria-pressed="${view.filter===f}">${f}</button>`).join("")}
     <input type="search" id="taskQuery" aria-label="Search tasks" placeholder="Search tasks" value="${esc(view.query)}">
-    ${ui.undoTaskKey===taskKey()?'<button id="undoTask">Undo</button>':""}</div>
+    </div>
     <ul class="rows taskList">${taskRows(view)}</ul>`;
 }
 
@@ -132,8 +132,6 @@ function bindTasks() {
   });
   const query=app.querySelector<HTMLInputElement>("#taskQuery")!;
   query.oninput=()=>{view.query=query.value; updateRows();};
-  const undo=app.querySelector<HTMLButtonElement>("#undoTask");
-  if(undo) undo.onclick=()=>void changeTask("undo",0);
   list.onchange=event=>{
     const box=event.target as HTMLInputElement;
     const index=Number(box.dataset.task);
@@ -185,6 +183,8 @@ export function bindChecklist() {
     finishTask(false, { slug: ui.current.slug, milestone: ui.viewing }, () => applyDone(ui.demoMd));
   document.querySelector<HTMLButtonElement>("#skipBtn")!.onclick = () =>
     finishTask(true, { slug: ui.current.slug, milestone: ui.viewing }, () => applySkip(ui.demoMd));
+  const undo=app.querySelector<HTMLButtonElement>("#undoTask");
+  if(undo) undo.onclick=()=>void changeTask("undo",0);
   bindTasks();
   const taskDetails = app.querySelector<HTMLDetailsElement>("#taskDetails");
   if (taskDetails) taskDetails.ontoggle = () => {

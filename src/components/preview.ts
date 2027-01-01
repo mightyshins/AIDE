@@ -160,7 +160,7 @@ function previewInnerHtml(): string {
       : ui.preview.text ? `<pre>${esc(ui.preview.text)}</pre>` : "";
   return `<div class="previewHead">
       <div><div class="label">${esc(ui.preview.title)}</div>
-      ${ui.preview.path ? `<div class="muted previewPath">${esc(ui.preview.path)}</div>` : ""}</div>
+      ${ui.preview.path ? `<div class="muted previewPath" title="${esc(ui.preview.path)}">${esc(ui.preview.path)}</div>` : ""}</div>
       <div class="chips previewBtns">
         ${ui.preview.editable ? `<button class="mini" id="discardLocalEdit" ${draftText === ui.preview.text ? "hidden" : ""}>Discard draft</button>` : ""}
         ${ui.preview.image ? "" : `${md ? modeBtn("render", "Render") : ""}${modeBtn("source", "Source")}`}
@@ -344,6 +344,17 @@ export function bindPreview() {
       if (ui.invokeFn) {
         const saved = await ui.invokeFn("save_file",
         { slug: ui.current.slug, kind: ctx.kind, location: ctx.location, name: ctx.name, text, subdir: ctx.kind === "tab" ? ui.fileSubdir : "" });
+        if (ui.previewCtx !== ctx) return;
+        const slug = ui.current.slug;
+        try {
+          if (ctx.kind === "tab") {
+            const entries = await ui.invokeFn("list_tab_files", { slug, tab: ctx.location, subdir: ui.fileSubdir });
+            if (ui.previewCtx === ctx) ui.tabFiles = entries;
+          } else {
+            const entries = await ui.invokeFn("list_shared", { slug, folder: ctx.location });
+            if (ui.previewCtx === ctx) ui.sharedFiles = entries;
+          }
+        } catch (error) { ui.listNote = "Saved, but the folder could not refresh: " + String(error); }
         if (ui.previewCtx !== ctx) return;
         const latest = editorValue();
         ui.preview = saved;

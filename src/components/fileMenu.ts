@@ -1,4 +1,4 @@
-import { app, esc } from "./dom";
+import { app, createDialog, esc } from "./dom";
 import { setToast } from "./notifications";
 import { render } from "../core/render";
 import { ui } from "../core/state";
@@ -52,8 +52,29 @@ export function bindFileMenu() {
       case "move-shared": moveShared(name, b.dataset.dest as SharedFolder); break;
       case "move-tab": moveTabFile(name, b.dataset.dest!); break;
       case "rename": {
-        const nn = window.prompt("New name", name);
-        if (nn && nn !== name) renameFile(kind, name, nn); else render();
+        const dialog = createDialog("handoff");
+        dialog.innerHTML = `<form><h2>Rename file</h2>
+          <label>New name<input required autofocus value="${esc(name)}"></label>
+          <output role="alert"></output><div class="handoffFoot">
+          <button type="button">Cancel</button><button type="submit" class="mini on">Rename</button></div></form>`;
+        document.body.append(dialog);
+        const input = dialog.querySelector("input")!;
+        dialog.querySelector("button")!.onclick = () => dialog.close();
+        dialog.querySelector("form")!.onsubmit = event => {
+          event.preventDefault();
+          const next = input.value.trim();
+          const files = kind === "tab" ? ui.tabFiles : ui.sharedFiles;
+          if (!next || files.some(f => f.name.toLowerCase() === next.toLowerCase())) {
+            dialog.querySelector("output")!.textContent = next ? next + " already exists. Choose another name." : "Enter a name.";
+            input.select();
+            return;
+          }
+          dialog.close();
+          void renameFile(kind, name, next);
+        };
+        render();
+        dialog.showModal();
+        input.select();
         break;
       }
       case "strip": { const nn = stripTxtMarker(name); if (nn) renameFile(kind, name, nn); break; }

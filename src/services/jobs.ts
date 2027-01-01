@@ -1,7 +1,7 @@
 import { actionsPanel, bindJobRows, busyJob, jobKey, jobSummary, openLog, startingJobs } from "../components/actionRows";
 import { app, esc } from "../components/dom";
 import { syncMail } from "../components/mail";
-import { setToast } from "../components/notifications";
+import { setToast, bindNotifications, notificationPanel } from "../components/notifications";
 import { render } from "../core/render";
 import { ui } from "../core/state";
 import { type JobInfo, type NotificationInfo } from "../core/types";
@@ -19,6 +19,11 @@ function updateBackgroundStatus() {
   const bell = app.querySelector("#bellBtn");
   const unread = unreadCount(ui.notifications);
   if (bell) bell.innerHTML = `Notifications${unread ? ` <span class="badge bellBadge">${unread}</span>` : ""}`;
+  const notes = app.querySelector(".bellPanel");
+  if (notes && ui.bellOpen) {
+    notes.outerHTML = notificationPanel();
+    bindNotifications();
+  }
   const actionTab = app.querySelector("[data-uitab=actions]");
   const running = runningJobs(ui.jobs).length;
   if (actionTab) actionTab.innerHTML = `Actions${running ? ` <span class="badge">${running} running</span>` : ""}`;
@@ -124,15 +129,15 @@ export async function startJob(cmd: string, name: string, demoDone?: () => void)
   finally { startingJobs.delete(key); if(ui.current.slug===slug) bindJobRows(); }
 }
 
-export async function runHousekeeping(name: string, undo: boolean) {
+export async function runHousekeeping(name: string, undo: boolean, expected: string[] = []) {
   try {
     if (ui.invokeFn) {
       const r = await ui.invokeFn(undo ? "undo_housekeeping" : "run_housekeeping",
-        { slug: ui.current.slug, name });
+        { slug: ui.current.slug, name, expected });
       ui.hkUndo[name] = !undo && r.can_undo;
-      setToast(`${name}: ${r.moved.length} moved${r.skipped.length ? `, skipped ${r.skipped.join(", ")}` : ""}.`, "success");
+      setToast(`${name}: ${r.moved.length} ${undo ? "restored" : "moved"}${r.skipped.length ? `, skipped ${r.skipped.join(", ")}` : ""}.`, "success");
       ui.notifications = await ui.invokeFn("notifications_list");
-    } else { ui.hkUndo[name] = !undo; setToast(`${name}: 0 moved (demo).`, "success"); }
+    } else { ui.hkUndo[name] = !undo; setToast(`${name}: 0 ${undo ? "restored" : "moved"} (demo).`, "success"); }
   } catch (e) { setToast(String(e), "error"); }
   render();
 }

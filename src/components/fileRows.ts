@@ -16,7 +16,7 @@ export function fileRows(files: FileEntry[], kind: "tab" | "shared"): string {
       <button class="linkBtn" ${f.is_dir && kind === "tab" ? `data-open-dir="${esc(f.name)}"` : `data-preview-kind="${kind}" data-preview-name="${esc(f.name)}"`}>${kind === "tab" ? "" : f.is_dir ? "▸ " : "· "}${esc(f.name)}</button>
       ${kind === "shared" && incomingFolder() ? `<span class="muted" data-mail-state="${esc(f.name)}">${esc(mailLabel(f.name))}</span>` : ""}
       ${f.is_dir?"":documentActions(kind,f.name)}
-      <span class="muted">${f.is_dir ? "folder" : formatSize(f.size)}</span>
+      <span class="muted" title="${f.modified ? esc("Modified " + f.modified) : ""}">${f.is_dir ? "folder" : formatSize(f.size)}</span>
       ${kind === "shared" && activeLayout() === "modal" && !f.is_dir
         ? sharedMoveTargets(ui.sharedFolder).map((d) =>
             `<button class="mini" data-move-name="${esc(f.name)}" data-move-dest="${d}" title="Move to ${d}">${moveLabel(d)}</button>`).join("")

@@ -8,7 +8,7 @@ import { bindNavigation, rememberPlace } from "./navigation";
 import { todoView, ui } from "./state";
 import { type UiTab } from "./types";
 import { bindActions } from "../features/actions";
-import { bindChecklist, checklistPanel } from "../features/checklist";
+import { bindChecklist, checklistPanel, taskKey } from "../features/checklist";
 import { bindFiles, filesPanel } from "../features/files";
 import { bindSettings, settingsPanel } from "../features/settings";
 import { bindShared, sharedWorkspace } from "../features/shared";
@@ -72,7 +72,7 @@ export function renderWorkspace() {
     ${ui.project.milestones.length ? `<select id="milestone" aria-label="Milestone">
       <option value="${todoView}" ${ui.viewing===todoView?"selected":""}>TODO.md</option>
       <option value="" ${ui.viewing === null ? "selected" : ""}>Current${ui.project.current_milestone ? ` (M${ui.project.current_milestone})` : ""}</option>
-      ${ui.project.milestones.map((m) => `<option value="${m.n}" ${ui.viewing === m.n ? "selected" : ""}>${m.label}${m.current ? " · current" : ""}</option>`).join("")}
+      ${ui.project.milestones.map((m) => `<option value="${m.n}" ${ui.viewing === m.n ? "selected" : ""}>${esc(m.label)}${m.current ? " · current" : ""}</option>`).join("")}
     </select>` : `<button id="addMilestones">+ Add milestones</button>`}
     <div class="headerNow"><span class="label">NOW</span> ${esc(nowText(ui.jobs))}</div>
     <button id="focusMode" aria-pressed="${preference("focus")}">${preference("focus")?"Exit focus":"Focus"}</button>
@@ -88,6 +88,7 @@ export function renderWorkspace() {
     <div class="btns">
       <button id="doneBtn" title="Done (Alt+D)" ${!ui.project.next || ui.project.readonly_browse ? "disabled" : ""}>✓ Done</button>
       <button id="skipBtn" title="Skip (Alt+S)" ${!ui.project.next || ui.project.readonly_browse ? "disabled" : ""}>Skip ↓</button>
+      ${ui.undoTaskKey===taskKey()?'<button id="undoTask">Undo task</button>':""}
     </div>
   </section>
   <div id="leftOffRow" hidden><label>Where I left off <textarea id="leftOffText" rows="2">${esc(readLocal<string>(projectKey(ui.current.slug,"leftOff"))??"")}</textarea></label><button id="clearLeft">Clear</button><button id="hideLeft">Close</button></div>

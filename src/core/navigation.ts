@@ -148,7 +148,36 @@ export async function openTab(tab: UiTab) {
   }
 }
 
+export async function syncMilestones() {
+  if (!ui.invokeFn) return;
+  const project = ui.project, slug = ui.current.slug, milestone = ui.viewing;
+  try {
+    const fresh = await ui.invokeFn("get_project_state", { slug, milestone });
+    if (project !== ui.project || slug !== ui.current.slug || milestone !== ui.viewing) return;
+    if (JSON.stringify(project.milestones) === JSON.stringify(fresh.milestones)
+        && project.current_milestone === fresh.current_milestone) return;
+    const picker = app.querySelector<HTMLSelectElement>("#milestone");
+    if (milestone !== null && milestone !== todoView && !fresh.milestones.some((m:{n:number})=>m.n===milestone)) {
+      ui.viewing = null;
+      await refresh();
+      return;
+    }
+    if (!picker || !fresh.milestones.length || project.current_milestone !== fresh.current_milestone) {
+      ui.project = fresh;
+      render();
+      return;
+    }
+    project.milestones = fresh.milestones;
+    // Update only the options so an open editor retains focus and its draft.
+    picker.options.length = 2;
+    for (const m of project.milestones)
+      picker.add(new Option(m.label + (m.current ? " · current" : ""), String(m.n)));
+    picker.value = milestone === null ? "" : String(milestone);
+  } catch { /* Retry on the next poll or tab change. */ }
+}
+
 export async function displayTab(tab: UiTab) {
+  void syncMilestones();
   ui.folderQuery=""; ui.mailFilter="All";
   if (ui.tab === "files") { ui.fileRequest++; ui.loading = ""; }
   if (ui.tab === "shared") { ui.sharedRequest++; ui.loading = ""; }

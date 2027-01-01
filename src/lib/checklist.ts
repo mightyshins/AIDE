@@ -26,16 +26,36 @@ export function applyDone(md: string): string | null {
   return lines.join("\n");
 }
 
-/** Move first unchecked item below the following unchecked item. Null if none follows. */
+/** Rotate an intact task block to the last eligible open sibling. */
 export function applySkip(md: string): string | null {
-  const lines = md.split("\n");
-  const open = parseChecklist(md).filter((i) => !i.done);
+  const newline = md.includes("\r\n") ? "\r\n" : "\n";
+  const lines = md.split(newline);
+  const open = parseChecklist(md).filter(i => !i.done);
   if (open.length < 2) return null;
-  const [first, second] = open;
-  const [moved] = lines.splice(first.line, 1);
-  // second.line shifted up by one after splice; insert after it.
-  lines.splice(second.line, 0, moved);
-  return lines.join("\n");
+  const start = open[0].line;
+  const depth = (n: number) => lines[n].search(/\S/);
+  const heading = (n: number) => /^\s*#+\s/.test(lines[n]);
+  const eligible = new Set(open.map(item => item.line));
+  let last = start;
+  for (let n = start + 1; n < lines.length; n++) {
+    if (depth(n) < 0) continue;
+    if (depth(start) && (heading(n) || depth(n) < depth(start))) break;
+    if (depth(n) === depth(start) && eligible.has(n)) last = n;
+  }
+  if (last === start) return null;
+  function endOf(n: number) {
+    let end = n + 1;
+    for (let i = end; i < lines.length; i++) {
+      if (depth(i) < 0) continue;
+      if (heading(i) || depth(i) <= depth(n)) break;
+      end = i + 1;
+    }
+    return end;
+  }
+  const stop = endOf(last);
+  const block = lines.splice(start, endOf(start) - start);
+  lines.splice(stop - block.length, 0, ...block);
+  return lines.join(newline);
 }
 
 /** Append a capture item under `## <section>` (created at end if missing). */

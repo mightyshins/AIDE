@@ -243,10 +243,25 @@ export function bindActions() {
     ui.dryRunDone[name] = false;
     startJob("deploy_run", name);
   });
-  app.querySelectorAll<HTMLButtonElement>("[data-hk-run]").forEach((b) => b.onclick = () => {
-    const name = b.dataset.hkRun!;
-    if (b.dataset.confirm === "true" && !window.confirm(`Run housekeeping: ${name}?`)) return;
-    runHousekeeping(name, false);
+  app.querySelectorAll<HTMLButtonElement>("[data-hk-run]").forEach((b) => b.onclick = async () => {
+    const name = b.dataset.hkRun!, slug = ui.current.slug;
+    try {
+      const files: string[] = ui.invokeFn ? await ui.invokeFn("preview_housekeeping", { slug, name }) : [];
+      if (slug !== ui.current.slug || !b.isConnected) return;
+      if (b.dataset.confirm === "true") {
+        const dialog = createDialog("handoff");
+        dialog.innerHTML = `<form method="dialog"><h2>${esc(name)}</h2>
+          <p>${files.length} matching files. Existing destinations will be skipped.</p>
+          <ul class="rows" style="max-height:40vh;overflow:auto;overflow-wrap:anywhere">${files.map(f=>`<li>${esc(f)}</li>`).join("")}</ul>
+          <div class="handoffFoot"><button autofocus value="cancel">Cancel</button>
+          <button class="mini on" value="move" ${files.length ? "" : "disabled"}>Move files</button></div></form>`;
+        document.body.append(dialog);
+        dialog.showModal();
+        await new Promise<void>(resolve => dialog.onclose = () => resolve());
+        if (dialog.returnValue !== "move" || slug !== ui.current.slug) return;
+      }
+      await runHousekeeping(name, false, files);
+    } catch (e) { setToast(String(e), "error"); render(); }
   });
   app.querySelectorAll<HTMLButtonElement>("[data-hk-undo]").forEach((b) => b.onclick = () =>
     runHousekeeping(b.dataset.hkUndo!, true));

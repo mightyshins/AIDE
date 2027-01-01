@@ -120,7 +120,7 @@ export function bindSettings() {
     try {
       await ui.invokeFn("add_project_folder", { slug, name, folder: data.get("folder"), create: data.get("mode") === "create" });
       if (ui.current.slug !== slug) return;
-      setToast(`${name} added to Files.`);
+      setToast(`${name} added to Files.`, "success");
       await refresh();
     } catch (error) {
       folderForm.querySelector("output")!.textContent = String(error);

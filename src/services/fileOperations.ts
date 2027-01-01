@@ -87,15 +87,32 @@ export async function moveShared(name: string, dest: SharedFolder, confirm = tru
   render();
 }
 
-export async function moveTabFile(name: string, destTab: string, confirm = true, record = true) {
-  if (confirm && !window.confirm(`Move ${name}\n${ui.fileTab} → ${destTab}?`)) return;
-  const from = ui.fileTab;
+export async function moveTabFile(name: string, destTab: string) {
+  const from = ui.fileTab, subdir = ui.fileSubdir, slug = ui.current.slug;
+  const readonly = ui.project.tabs.find(t => (t.name === from || t.name === destTab) && t.readonly);
+  if (readonly) { setToast(readonly.name + " is read-only.", "error"); render(); return; }
+  if (dirtyPreview()) { setToast("Save or discard the draft before moving files.", "error"); render(); return; }
+  {
+    const dialog = createDialog("handoff");
+    dialog.innerHTML = `<form method="dialog"><h2>Move ${esc(name)}?</h2>
+      <p>${esc([from,subdir].filter(Boolean).join("/"))} → ${esc(destTab)}</p>
+      <div class="handoffFoot"><button value="cancel" autofocus>Cancel</button>
+      <button value="move" class="mini on">Move</button></div></form>`;
+    document.body.append(dialog);
+    dialog.showModal();
+    await new Promise<void>(resolve => dialog.onclose = () => resolve());
+    if (dialog.returnValue !== "move" || slug !== ui.current.slug || from !== ui.fileTab || subdir !== ui.fileSubdir) return;
+  }
   try {
-    if (ui.invokeFn) ui.tabFiles = await ui.invokeFn("move_tab_file", { slug: ui.current.slug, tab: from, name, destTab });
-    else { demoMove("tab", from, destTab, name); ui.tabFiles = demoTabFiles[from]; }
+    if (ui.invokeFn) {
+      const files = await ui.invokeFn("move_tab_file", {slug, tab:from, name, destTab, subdir});
+      if (slug !== ui.current.slug) return;
+      if (ui.fileTab === from && ui.fileSubdir === subdir) ui.tabFiles = files;
+    } else { demoMove("tab", from, destTab, name); ui.tabFiles = demoTabFiles[from]; }
     ui.preview = null; ui.previewCtx = null;
-    if (record) ui.lastUndo = { label: `Moved ${name} → ${destTab}.`, undo: { type: "move-tab", name, from, to: destTab } };
-    setToast(`Moved ${name} → ${destTab}.`, "success");
+    const label = `Moved ${name} → ${destTab}.`;
+    ui.lastUndo = { label, undo: { type: "move-tab", name, from, to: destTab, subdir } };
+    setToast(label, "success");
   } catch (e) { setToast(String(e), "error"); }
   render();
 }
@@ -148,10 +165,33 @@ export async function archiveFile(kind: "tab" | "shared", name: string, bucket: 
 
 export async function executeUndo() {
   if (!ui.lastUndo) return;
-  const u = ui.lastUndo.undo; ui.lastUndo = null;
+  const previous = ui.lastUndo, u = previous.undo;
+  if ((u.type === "copy-tab" || u.type === "move-tab") && dirtyPreview()) {
+    setToast("Save or discard the draft before Undo.", "error"); render(); return;
+  }
+  ui.lastUndo = null;
   try {
     if (u.type === "move-shared") { ui.sharedFolder = u.to; await moveShared(u.name, u.from, false, false, u.attachments); ui.sharedFolder = u.from; await loadShared(); }
-    else if (u.type === "move-tab") { ui.fileTab = u.to; await moveTabFile(u.name, u.from, false, false); ui.fileTab = u.from; await loadTabFiles(); }
+    else if (u.type === "copy-tab" || u.type === "move-tab") {
+      const slug = ui.current.slug;
+      try {
+        if (u.type === "copy-tab") {
+          if (!ui.invokeFn || slug !== u.slug) throw new Error("Copy Undo expired.");
+          await ui.invokeFn("undo_tab_copy", {slug, id:u.id});
+        } else {
+          if (ui.invokeFn) await ui.invokeFn("move_tab_file", {
+            slug, tab:u.to, name:u.name, destTab:u.from, destSubdir:u.subdir
+          });
+          else demoMove("tab", u.to, u.from, u.name);
+          if (slug !== ui.current.slug) return;
+          ui.fileTab = u.from; ui.fileSubdir = u.subdir;
+        }
+      } catch (error) { if (slug === ui.current.slug) ui.lastUndo = previous; throw error; }
+      if (slug !== ui.current.slug) return;
+      if (ui.tab === "files") await loadTabFiles();
+      setToast(u.type === "copy-tab" ? "Copy undone. Copies moved to Trash." : "Move undone.", "success");
+      render(); return;
+    }
     else if (u.type === "rename") {
       if (u.kind === "tab") ui.fileTab = u.location; else ui.sharedFolder = u.location as SharedFolder;
       await renameFile(u.kind, u.to, u.from, false);

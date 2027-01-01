@@ -35,8 +35,8 @@ test("applyDone marks first open incl - [] style, null when clear", () => {
   assert.equal(applyDone("- [x] a\n- [] b\n- [ ] c\n"), "- [x] a\n- [x] b\n- [ ] c\n");
   assert.equal(applyDone("- [x] a\n"), null);
 });
-test("applySkip reorders below next open, null when only one", () => {
-  assert.equal(applySkip("- [ ] a\n- [x] x\n- [ ] b\n- [ ] c\n"), "- [x] x\n- [ ] b\n- [ ] a\n- [ ] c\n");
+test("applySkip rotates through open tasks, null when only one", () => {
+  assert.equal(applySkip("- [ ] a\n- [x] x\n- [ ] b\n- [ ] c\n"), "- [x] x\n- [ ] b\n- [ ] c\n- [ ] a\n");
   assert.equal(applySkip("- [ ] a\n- [x] x\n"), null);
 });
 test("applyCapture creates/appends section, flattens whitespace", () => {

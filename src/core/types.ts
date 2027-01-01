@@ -28,7 +28,7 @@ export interface ProjectState {
   actions: ActionInfo[]; deploys: DeployInfo[]; housekeeping: HousekeepingInfo[];
 }
 
-export interface FileEntry { name: string; is_dir: boolean; size: number }
+export interface FileEntry { modified?: string | null; name: string; is_dir: boolean; size: number }
 
 export interface Preview { title: string; text: string; note: string; path: string; editable: boolean; image?: string | null }
 
@@ -39,7 +39,8 @@ export type ReplyLink = [SharedFolder, string];
 export type MailSummary = { incoming: number; replies: Record<string, ReplyLink[]> };
 
 export type Undo =
-  | { type: "move-tab"; name: string; from: string; to: string }
+  | { type: "copy-tab"; id: number; slug: string }
+  | { type: "move-tab"; subdir: string; name: string; from: string; to: string }
   | { type: "move-shared"; attachments?: string[]; name: string; from: SharedFolder; to: SharedFolder }
   | { type: "rename"; kind: "tab" | "shared"; location: string; from: string; to: string }
   | { type: "stored"; kind: "tab" | "shared"; location: string; name: string; bucket: string; stored: string };

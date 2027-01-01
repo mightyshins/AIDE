@@ -9,7 +9,7 @@ import { outgoingWorkspace } from "../features/shared";
 import { newHandoff } from "../handoff";
 import { SHARED_FOLDERS, isSharedFolder } from "../lib/files";
 import { projectKey, writeLocal } from "../lib/resume";
-import { bookmarks, documentRef, recordDocument } from "./bookmarks";
+import { bookmarks, documentRef, recordDocument, sameDocument, visibleBookmarks } from "./bookmarks";
 import { loadTabFiles } from "./listings";
 
 export function taskTitle(text:string) { return text.replace(/ \[Open document\]\(aide-doc:[^)]+\)$/, ""); }
@@ -111,7 +111,7 @@ export function bindDocuments() {
   });
 }
 
-function documentShelf(group:string,docs=bookmarks(group)) {
+function documentShelf(group:string,docs=visibleBookmarks(group)) {
   const dialog=createDialog("taskMenu");
   const canRemove=group==="Pinned" || group==="Recent";
   dialog.innerHTML=`<h2>${group}</h2><ul class="rows">${docs.map((doc,i)=>`<li><button class="linkBtn" data-saved-doc="${i}">${esc([doc.folder,doc.subdir,doc.name].filter(Boolean).join(" / "))}</button>
@@ -123,8 +123,8 @@ function documentShelf(group:string,docs=bookmarks(group)) {
     dialog.close();
     if(b.dataset.savedDoc) void openDocument(docs[Number(b.dataset.savedDoc)]);
     if(b.dataset.forget){
-      docs.splice(Number(b.dataset.forget),1);
-      writeLocal(projectKey(ui.current.slug,group),docs);
+      const removed = docs[Number(b.dataset.forget)];
+      writeLocal(projectKey(ui.current.slug,group), bookmarks(group).filter(doc => !sameDocument(doc,removed)));
       render();
     }
   };

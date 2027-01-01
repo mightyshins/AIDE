@@ -58,7 +58,7 @@
 #leftOffText { flex:1; min-width:160px; max-height:18vh; color:var(--text); background:var(--row-b); font:inherit; padding:6px; }
 .pinned :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 .docTools { padding:6px 0; gap:6px; }
-.docTools input { min-width:120px; max-width:100%; flex:1; background:var(--row-b); color:var(--text); border:1px solid var(--muted); border-radius:6px; padding:7px; }
+.docTools input[type="search"] { min-width:120px; max-width:100%; flex:1; background:var(--row-b); color:var(--text); border:1px solid var(--muted); border-radius:6px; padding:7px; }
 .docTools [aria-pressed=true], .docActions [aria-pressed=true] { box-shadow:inset 0 -3px var(--accent); font-weight:bold; }
 .docActions { display:flex; align-items:center; flex-wrap:wrap; gap:5px; min-width:0; }
 .docActions .mini { white-space:normal; overflow-wrap:anywhere; }
@@ -98,3 +98,34 @@
 .checklistSetup .reviewTasks label:nth-child(even) { background:var(--row-b); }
 .checklistSetup [name=importTasks] { width:auto; }
 .checklistSetup :focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+
+.fileWorkspace .previewHead > div { min-width:0; max-width:100%; }
+.fileWorkspace .previewPath { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.fileWorkspace .previewBtns { flex-wrap:wrap; gap:5px; justify-content:flex-start; }
+.fileWorkspace .previewBtns button { max-width:100%; overflow-wrap:anywhere; }
+.fileWorkspace [data-drag-kind="tab"] { user-select:none; cursor:grab; }
+.fileWorkspace [data-drag-kind="tab"] img { pointer-events:none; }
+.fileWorkspace .folderRail .chip.dragOver, .fileBrowser.receiving, [data-uitab].dragOver {
+  outline:3px dashed var(--accent); outline-offset:-3px; background:var(--row-b);
+}
+@media (max-width:1150px) {
+  .fileWorkspace .folderRail .chips { flex-direction:row; flex-wrap:wrap; padding:6px; }
+  .fileWorkspace .folderRail .chip { padding:6px 9px; }
+  .fileWorkspace { display:flex; flex-direction:column; min-width:0; }
+  #app:has(.fileWorkspace) .pinned { position:static; }
+  .panel:has(.fileWorkspace) { flex-basis:auto; }
+  .fileWorkspace .fileBrowser { min-height:0; flex:1; }
+  .fileWorkspace .fileBrowser .splitWrap:has(.previewPane) { min-height:calc(25vh + 15rem); }
+  .fileWorkspace .fileBrowser .splitWrap { flex-direction:column; padding:0 8px; }
+  .fileWorkspace .splitWrap > .splitList, .fileWorkspace .splitWrap > .previewPane {
+    width:100%; box-sizing:border-box; min-height:0; flex:1 1 auto;
+  }
+  .strip .btns { flex-wrap:wrap; gap:6px; }
+  .fileWorkspace #paneToggle { width:100%; margin:0; writing-mode:vertical-rl; height:30px; flex:none; }
+  .fileWorkspace .splitList:has(~ .previewPane) { flex:0 0 25vh; max-height:25vh; overflow:auto; }
+  .fileWorkspace .fileBrowser .previewPane { padding:9px; min-height:12rem; }
+  .fileWorkspace .previewHead { gap:6px; }
+  .fileWorkspace .previewHead > div:first-child { width:100%; }
+  .fileWorkspace .docTools { flex-wrap:wrap; gap:5px; }
+  .fileWorkspace .docTools input { min-width:0; max-width:100%; }
+}
