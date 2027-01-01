@@ -1,3 +1,4 @@
+use crate::filesystem::{checked_read_path, read_config, RootClass, LeafState};
 use crate::config::{parse_and_validate, Config};
 use crate::models::{ProjectInfo, Snippet};
 use std::path::{Path, PathBuf};
@@ -13,12 +14,14 @@ pub(crate) fn appdata_config_dir() -> Option<PathBuf> {
 
 /// True when dir holds at least one real project config (not the template).
 fn dir_has_project_config(dir: &Path) -> bool {
-    std::fs::read_dir(dir)
+    let Ok(dir) = checked_read_path(dir, dir, RootClass::AideData, LeafState::Directory) else { return false; };
+    std::fs::read_dir(&dir)
         .map(|rd| {
             rd.flatten().any(|e| {
                 let p = e.path();
                 p.extension().map(|x| x == "toml").unwrap_or(false)
                     && p.file_name().map(|x| x != "example.toml").unwrap_or(false)
+                    && checked_read_path(&dir, &p, RootClass::AideData, LeafState::File).is_ok()
             })
         })
         .unwrap_or(false)
@@ -85,7 +88,8 @@ pub(crate) fn data_dir() -> PathBuf {
 
 pub(crate) fn load_configs() -> Vec<(Config, ProjectInfo)> {
     let mut out = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(config_dir()) {
+    let Ok(dir) = crate::filesystem::managed::config_root() else { return out; };
+    if let Ok(rd) = std::fs::read_dir(&dir) {
         for e in rd.flatten() {
             let p = e.path();
             // example.toml is the tracked sanitized template, not a project.
@@ -93,7 +97,7 @@ pub(crate) fn load_configs() -> Vec<(Config, ProjectInfo)> {
                 continue;
             }
             if p.extension().map(|x| x == "toml").unwrap_or(false) {
-                if let Ok(text) = std::fs::read_to_string(&p) {
+                if let Ok(text) = read_config(&dir, &p) {
                     match parse_and_validate(&text) {
                         Ok((cfg, v)) => out.push((
                             cfg.clone(),

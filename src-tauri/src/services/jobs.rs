@@ -103,7 +103,11 @@ pub fn list_jobs(slug: &str) -> Vec<JobInfo> {
 pub fn job_log(slug: &str, log_name: &str) -> Result<String, String> {
     plain_filename(slug)?;
     plain_filename(log_name)?;
-    let path = data_dir().join("logs").join(slug).join(log_name);
+    let root = data_dir();
+    let path = crate::filesystem::checked_read_path(
+        &root, &root.join("logs").join(slug).join(log_name),
+        crate::filesystem::RootClass::AideData, crate::filesystem::LeafState::File,
+    )?;
     let text = std::fs::read(&path).map_err(|e| format!("Cannot read log: {e}"))?;
     let s = String::from_utf8_lossy(&text).to_string();
     let chars: Vec<char> = s.chars().collect();
@@ -683,7 +687,10 @@ pub fn undo_housekeeping(cfg: &Config, name: &str) -> Result<HousekeepingResult,
         reverse.push((stamp.path.clone(), original.clone()));
         moved.push(original.file_name().ok_or("Missing filename.")?.to_string_lossy().into_owned());
     }
-    managed::move_batch(cfg, &reverse)?;
+    if let Err(error) = managed::move_batch(cfg, &reverse) {
+        if error.starts_with("Check move state.") { history.remove(&key); }
+        return Err(error);
+    }
     history.remove(&key);
     Ok(HousekeepingResult {
         moved,

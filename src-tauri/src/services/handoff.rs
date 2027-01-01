@@ -173,10 +173,11 @@ pub(crate) fn undo_tab_copy(slug: String, id: u64) -> Result<(), String> {
     }
     let mut completed: Vec<String> = Vec::new();
     while let Some(file) = receipt.files.last() {
-        let moved = file.trash(&cfg).map_err(|e| format!(
-            "Undo stopped at {}: {e}. Remaining: {}. Already moved to Trash: {}",
-            file.path.display(), receipt.files.len(), completed.join(", ")
-        ))?;
+        let moved = file.trash(&cfg).map_err(|e| {
+            let status = if e.starts_with("Check move state.") { "Check move state. " } else { "" };
+            format!("{status}Undo stopped at {}: {e}. Remaining: {}. Already moved to Trash: {}",
+                file.path.display(), receipt.files.len(), completed.join(", "))
+        })?;
         completed.push(format!("{} → {}", file.path.display(), moved.destination.display()));
         receipt.files.pop();
     }

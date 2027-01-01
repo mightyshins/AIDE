@@ -1,7 +1,7 @@
 use crate::config::Config;
 use crate::filesystem::{
     checked_folder, ensure_inside, exchange_root, milestone_dir, plain_filename, tab_dir,
-    managed,
+    managed, checked_read_path, RootClass, LeafState,
 };
 use crate::models::{
     ActionInfo, DeployInfo, HousekeepingInfo, Item, MilestoneInfo, ProjectState, TabInfo,
@@ -29,12 +29,16 @@ pub(crate) fn parse_items(md: &str) -> Vec<(usize, bool, String)> {
 
 pub(crate) fn milestone_files(root: &Path) -> Vec<u32> {
     let mut ns = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(root.join(milestone_dir(root))) {
+    let folder = root.join(milestone_dir(root));
+    let Ok(dir) = checked_read_path(root, &folder, RootClass::Project, LeafState::Directory) else {
+        return ns;
+    };
+    if let Ok(rd) = std::fs::read_dir(&dir) {
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_lowercase();
             if let Some(num) = name.strip_prefix('m').and_then(|s| s.strip_suffix(".md")) {
                 if let Ok(n) = num.parse::<u32>() {
-                    if e.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                    if checked_read_path(&dir, &e.path(), RootClass::Project, LeafState::File).is_ok() {
                         ns.push(n);
                     }
                 }
@@ -48,7 +52,8 @@ pub(crate) fn milestone_files(root: &Path) -> Vec<u32> {
 
 fn milestone_label(root: &Path, n: u32) -> String {
     let p = root.join(milestone_dir(&root)).join(format!("M{n}.md"));
-    if let Ok(md) = std::fs::read_to_string(&p) {
+    if let Ok(md) = checked_read_path(root, &p, RootClass::Project, LeafState::File)
+        .and_then(|file| std::fs::read_to_string(file).map_err(|e| e.to_string())) {
         if let Some(h) = md.lines().find(|l| l.trim_start().starts_with("# ")) {
             let t = h.trim_start().trim_start_matches('#').trim();
             if !t.is_empty() {
@@ -83,7 +88,9 @@ fn checklist_path(cfg: &Config, viewing: Option<u32>) -> (PathBuf, String, bool)
     }
     if let Some(n) = current {
         let p = root.join(milestone_dir(&root)).join(format!("M{n}.md"));
-        if p.exists() {
+        // Keep an unsafe configured milestone selected so the checked reader
+        // reports it instead of silently switching edits to TODO.md.
+        if ensure_inside(cfg, &p).is_err() || p.try_exists().unwrap_or(true) {
             return (p, format!("{}/M{n}.md", milestone_dir(&root)), false);
         }
     }
@@ -109,7 +116,8 @@ pub(crate) fn project_state(cfg: &Config, viewing: Option<u32>) -> ProjectState 
     let done = items.iter().filter(|i| i.done).count();
     let next = items.iter().find(|i| !i.done).map(|i| i.text.clone());
     let agents = root.join("AGENTS.md");
-    let agents_preview = std::fs::read_to_string(&agents)
+    let agents_preview = checked_read_path(&root, &agents, RootClass::Project, LeafState::File)
+        .and_then(|file| std::fs::read_to_string(file).map_err(|e| e.to_string()))
         .map(|s| s.chars().take(20000).collect())
         .unwrap_or_default();
     let tabs = cfg
@@ -125,8 +133,11 @@ pub(crate) fn project_state(cfg: &Config, viewing: Option<u32>) -> ProjectState 
     ProjectState {
         slug: cfg.project.slug.clone(),
         name: cfg.project.name.clone(),
-        todo_exists: checklist_setup::selected(cfg).0.exists(),
-        agents_exists: agents.exists(),
+        todo_exists: {
+            let todo = checklist_setup::selected(cfg).0;
+            ensure_inside(cfg, &todo).is_ok() && todo.is_file()
+        },
+        agents_exists: checked_read_path(&root, &agents, RootClass::Project, LeafState::File).is_ok(),
         agents_preview,
         milestone_tab: cfg.tabs.iter().find(|t| {
             tab_dir(cfg, t).ok().as_deref() == Some(root.join(milestone_dir(&root)).as_path())

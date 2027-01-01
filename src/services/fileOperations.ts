@@ -1,3 +1,4 @@
+import { undoFailure } from "../lib/undo";
 import { ask, showError } from "../components/dom";
 import { createDialog, esc } from "../components/dom";
 import { syncMail } from "../components/mail";
@@ -150,48 +151,66 @@ export async function archiveFile(kind: "tab" | "shared", name: string, bucket: 
 
 export async function executeUndo() {
   if (!ui.lastUndo) return;
-  const previous = ui.lastUndo, u = previous.undo;
-  if ((u.type === "copy-tab" || u.type === "move-tab") && dirtyPreview()) {
+  if (dirtyPreview()) {
     setToast("Save or discard the draft before Undo.", "error"); render(); return;
   }
+  const previous = ui.lastUndo, u = previous.undo;
+  const slug = ui.current.slug;
   ui.lastUndo = null;
+  let committed = false;
   try {
-    if (u.type === "move-shared") { ui.sharedFolder = u.to; await moveShared(u.name, u.from, false, false, u.attachments); ui.sharedFolder = u.from; await loadShared(); }
-    else if (u.type === "copy-tab" || u.type === "move-tab") {
-      const slug = ui.current.slug;
-      try {
-        if (u.type === "copy-tab") {
-          if (!ui.invokeFn || slug !== u.slug) throw new Error("Copy Undo expired.");
-          await ui.invokeFn("undo_tab_copy", {slug, id:u.id});
-        } else {
-          if (ui.invokeFn) await ui.invokeFn("move_tab_file", {
-            slug, tab:u.to, name:u.name, destTab:u.from, destSubdir:u.subdir
-          });
-          else demoMove("tab", u.to, u.from, u.name);
-          if (slug !== ui.current.slug) return;
-          ui.fileTab = u.from; ui.fileSubdir = u.subdir;
-        }
-      } catch (error) { if (slug === ui.current.slug) ui.lastUndo = previous; throw error; }
-      if (slug !== ui.current.slug) return;
-      if (ui.tab === "files") await loadTabFiles();
-      setToast(u.type === "copy-tab" ? "Copy undone. Copies moved to Trash." : "Move undone.", "success");
-      render(); return;
-    }
-    else if (u.type === "rename") {
-      if (u.kind === "tab") ui.fileTab = u.location; else ui.sharedFolder = u.location as SharedFolder;
-      await renameFile(u.kind, u.to, u.from, false);
-    } else {
-      if (ui.invokeFn) setFiles(u.kind, await ui.invokeFn("restore_file",
-        { slug: ui.current.slug, kind: u.kind, location: u.location, name: u.name, bucket: u.bucket, storedName: u.stored }));
+    if (u.type === "move-shared") {
+      // Do not call the interactive helper: it handles its own errors.
+      if (ui.invokeFn) await ui.invokeFn("move_shared", {
+        slug, folder: u.to, dest: u.from, name: u.name, attachments: u.attachments ?? []
+      });
+      else demoMove("shared", u.to, u.from, u.name);
+    } else if (u.type === "copy-tab") {
+      if (!ui.invokeFn || slug !== u.slug) throw new Error("Copy Undo expired.");
+      await ui.invokeFn("undo_tab_copy", {slug, id: u.id});
+    } else if (u.type === "move-tab") {
+      if (ui.invokeFn) await ui.invokeFn("move_tab_file", {
+        slug, tab: u.to, name: u.name, destTab: u.from, destSubdir: u.subdir
+      });
+      else demoMove("tab", u.to, u.from, u.name);
+    } else if (u.type === "rename") {
+      if (ui.invokeFn) await ui.invokeFn("rename_file", {
+        slug, kind: u.kind, location: u.location, name: u.to, newName: u.from
+      });
       else {
-        const f = demoStored[u.stored];
-        if (!f) throw "Stored copy no longer there.";
-        demoList(u.kind, u.location).push(f); delete demoStored[u.stored];
-        setFiles(u.kind, demoList(u.kind, u.location));
+        const list = demoList(u.kind, u.location);
+        const entry = list.find(f => f.name === u.to);
+        if (!entry || list.some(f => f.name === u.from)) throw new Error("Cannot restore the original name.");
+        entry.name = u.from;
+        if (demoText[u.to] !== undefined) { demoText[u.from] = demoText[u.to]; delete demoText[u.to]; }
       }
-      setToast(`Restored ${u.name}.`, "success"); render();
+    } else {
+      if (ui.invokeFn) await ui.invokeFn("restore_file", {
+        slug, kind: u.kind, location: u.location, name: u.name, bucket: u.bucket, storedName: u.stored
+      });
+      else {
+        const list = demoList(u.kind, u.location);
+        const file = demoStored[u.stored];
+        if (!file || list.some(f => f.name === u.name)) throw new Error("Cannot restore the original file.");
+        list.push(file);
+        delete demoStored[u.stored];
+      }
     }
-    if (!ui.toast?.text.startsWith("Restored")) setToast("Undone.", "success");
-  } catch (e) { setToast(String(e), "error"); }
+    committed = true;
+    if (slug !== ui.current.slug) return;
+    if (u.type === "move-tab") { ui.fileTab = u.from; ui.fileSubdir = u.subdir; }
+    if (u.type === "move-shared") ui.sharedFolder = u.from;
+    if (ui.tab === "files") await loadTabFiles();
+    else if (ui.tab === "shared") await loadShared();
+    if (slug !== ui.current.slug) return;
+    if ((ui.tab === "files" || ui.tab === "shared") && ui.listNote) throw new Error(ui.listNote);
+    setToast(u.type === "stored" ? "Restored " + u.name + "." :
+      u.type === "copy-tab" ? "Copy undone. Copies moved to Trash." : "Undone.", "success");
+  } catch (error) {
+    if (slug !== ui.current.slug) return;
+    const failure = undoFailure(error);
+    if (!committed && failure.retry && !ui.lastUndo) ui.lastUndo = previous;
+    setToast((committed ? "Undo completed. Refresh failed: " : "") + failure.message, "error");
+  }
   render();
 }

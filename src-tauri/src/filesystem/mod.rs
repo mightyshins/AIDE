@@ -1,6 +1,7 @@
 use crate::config;
 pub(crate) mod managed;
-use crate::config::{normalize, whitelist_roots, Config};
+mod movement;
+use crate::config::{whitelist_roots, Config};
 use crate::storage::data_dir;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -10,23 +11,25 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 fn path_is_within(path: &Path, root: &Path) -> bool {
+    if path.starts_with(root) { return true; }
     #[cfg(windows)]
     {
-        let path_parts: Vec<String> = path
-            .components()
-            .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
-            .collect();
-        let root_parts: Vec<String> = root
-            .components()
-            .map(|part| part.as_os_str().to_string_lossy().to_lowercase())
-            .collect();
-        path_parts.len() >= root_parts.len()
-            && path_parts.iter().zip(root_parts.iter()).all(|(p, r)| p == r)
+        // A different spelling is allowed only when the existing prefix is
+        // the same directory. Case-sensitive siblings must remain distinct.
+        let count = root.components().count();
+        if path.components().count() < count { return false; }
+        let prefix: PathBuf = path.components().take(count).collect();
+        if prefix.components().any(|part| part == std::path::Component::ParentDir) {
+            return false;
+        }
+        if !prefix.is_absolute() || !root.is_absolute()
+            || reject_link_components(root).is_err() || reject_link_components(&prefix).is_err() {
+            return false;
+        }
+        return same_file::is_same_file(root, &prefix).unwrap_or(false);
     }
     #[cfg(not(windows))]
-    {
-        path == root || path.starts_with(root)
-    }
+    false
 }
 
 fn relative_to_root(path: &Path, root: &Path) -> Option<PathBuf> {
@@ -76,8 +79,7 @@ fn move_no_replace(source: &Path, destination: &Path) -> Result<(), std::io::Err
     if meta.is_file() {
         std::fs::hard_link(source, destination)?;
         if let Err(e) = std::fs::remove_file(source) {
-            let _ = std::fs::remove_file(destination);
-            return Err(e);
+            return Err(std::io::Error::other(format!("Check move state. Destination linked, source removal failed: {e}")));
         }
         Ok(())
     } else {
@@ -174,7 +176,7 @@ fn reject_link_components(path: &Path) -> Result<(), String> {
             }
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("Cannot inspect path component: {e}")),
+            Err(e) => return Err(format!("Cannot inspect {}: {e}", current.display())),
         }
     }
     Ok(())
@@ -219,23 +221,48 @@ pub(crate) fn checked_target(
     Ok(CheckedTarget { class, root: root_canonical, relative: relative.to_path_buf(), leaf, path: resolved, link_policy })
 }
 
-/// Whitelist check incl. symlink escape: canonicalize when the path exists.
+#[derive(Debug)]
+enum RootError {
+    Outside,
+    Rejected(String),
+}
+
+fn resolve_allowed(cfg: &Config, path: &Path) -> Result<CheckedTarget, RootError> {
+    let root = whitelist_roots(cfg).into_iter()
+        .filter(|root| path_is_within(path, root))
+        .max_by_key(|root| root.components().count())
+        .ok_or(RootError::Outside)?;
+    let class = if cfg.shared.as_ref().is_some_and(|s| path_is_within(path, Path::new(&s.root))) {
+        RootClass::Shared
+    } else { RootClass::Project };
+    checked_target(class, &root, path, LinkPolicy::RejectLinks).map_err(RootError::Rejected)
+}
+
+fn allowed(cfg: &Config, path: &Path) -> Result<CheckedTarget, String> {
+    resolve_allowed(cfg, path).map_err(|error| match error {
+        RootError::Outside => format!("Path escapes whitelist: {}", path.display()),
+        RootError::Rejected(reason) => format!("Cannot access {}: {reason}", path.display()),
+    })
+}
+
 pub(crate) fn ensure_inside(cfg: &Config, path: &Path) -> Result<(), String> {
-    let roots = whitelist_roots(cfg);
-    let normalized_path = normalize(path);
-    if !roots
-        .iter()
-        .any(|root| path_is_within(&normalized_path, &normalize(root)))
-    {
-        return Err(format!("Path escapes whitelist: {}", path.display()));
+    allowed(cfg, path).map(|_| ())
+}
+
+pub(crate) fn checked_read_path(root: &Path, path: &Path, class: RootClass, kind: LeafState) -> Result<PathBuf, String> {
+    let target = checked_target(class, root, path, LinkPolicy::RejectLinks)?;
+    if target.leaf != kind {
+        return Err(format!("Missing or unexpected entry: {}", path.display()));
     }
-    let mut accepted = false;
-    for root in roots {
-        if let Ok(target) = checked_target(RootClass::Project, &root, path, LinkPolicy::RejectLinks) {
-            if target.class == RootClass::Project { accepted = true; break; }
-        }
+    Ok(target.path)
+}
+
+pub(crate) fn read_config(dir: &Path, path: &Path) -> Result<String, String> {
+    if path.parent() != Some(dir) || path.extension().and_then(|s| s.to_str()) != Some("toml") {
+        return Err("Expected a project TOML file.".into());
     }
-    if accepted { Ok(()) } else { Err(format!("Path escapes whitelist or contains a linked parent: {}", path.display())) }
+    let file = checked_read_path(dir, path, RootClass::AideData, LeafState::File)?;
+    std::fs::read_to_string(file).map_err(|e| e.to_string())
 }
 
 fn create_unique_temp(parent: &Path, stem: &str) -> Result<(PathBuf, File), String> {
@@ -243,7 +270,7 @@ fn create_unique_temp(parent: &Path, stem: &str) -> Result<(PathBuf, File), Stri
         let seq = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let name = format!(".{stem}.{}.{}.tmp", std::process::id(), seq);
         let path = parent.join(name);
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
+        match OpenOptions::new().read(true).write(true).create_new(true).open(&path) {
             Ok(file) => return Ok((path, file)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(format!("Cannot reserve temporary file: {e}")),
@@ -329,15 +356,11 @@ fn write_receipt(path: &Path, text: &str, target: Option<&CheckedTarget>) -> Res
 }
 
 pub(crate) fn milestone_dir(root: &Path) -> &'static str {
-    if root.join("context/milestones").is_dir() {
-        "context/milestones"
-    } else if root.join("skills/milestones").is_dir() {
-        "skills/milestones"
-    } else if root.join("milestones").is_dir() {
-        "milestones"
-    } else {
-        "context/milestones"
+    for name in ["context/milestones", "skills/milestones", "milestones"] {
+        let candidate = root.join(name);
+        if reject_link_components(&candidate).is_err() || candidate.is_dir() { return name; }
     }
+    "context/milestones"
 }
 
 pub(crate) const SHARED_FOLDERS: [&str; 6] = [
@@ -487,57 +510,6 @@ pub(crate) fn resolve_file_sub(
     Ok((path, readonly, dir))
 }
 
-pub(crate) fn move_path_receipt(src: &Path, dst: &Path) -> Result<MoveReceipt, String> {
-    reject_link_components(src)?;
-    reject_link_components(dst)?;
-    if std::fs::symlink_metadata(dst).is_ok() {
-        return Err(format!(
-            "{} already exists — not overwriting.",
-            dst.file_name().unwrap_or_default().to_string_lossy()
-        ));
-    }
-    let source_meta = std::fs::symlink_metadata(src).map_err(|e| format!("Cannot inspect source: {e}"))?;
-    if source_meta.file_type().is_symlink() {
-        return Err("Moving linked paths is not allowed.".into());
-    }
-    let parent = dst.parent().ok_or_else(|| "Destination has no parent directory.".to_string())?;
-    if !parent.is_dir() { return Err("Destination parent must already exist and be a directory.".into()); }
-    // Recheck immediately before action. Same-volume rename is the fast path.
-    reject_link_components(src)?;
-    reject_link_components(dst)?;
-    if std::fs::symlink_metadata(dst).is_ok() { return Err("Destination already exists — not overwriting.".into()); }
-    match move_no_replace(src, dst) {
-        Ok(()) => Ok(MoveReceipt { source: src.to_path_buf(), destination: dst.to_path_buf(), bytes: source_meta.len(), copied_across_volume: false }),
-        Err(rename_error) if source_meta.is_file() && rename_error.kind() == std::io::ErrorKind::CrossesDevices => {
-            reject_link_components(src)?;
-            reject_link_components(dst)?;
-            let mut input = File::open(src).map_err(|e| format!("Move failed: {rename_error}; source reopen failed: {e}"))?;
-            let mut output = OpenOptions::new().write(true).create_new(true).open(dst)
-                .map_err(|e| format!("Move failed: {rename_error}; destination reservation failed: {e}"))?;
-            let copied = std::io::copy(&mut input, &mut output).map_err(|e| format!("Cross-volume copy failed: {e}"));
-            let copied = match copied { Ok(n) => n, Err(e) => { let _ = std::fs::remove_file(dst); return Err(e); } };
-            if let Err(e) = output.sync_all() {
-                drop(output);
-                let _ = std::fs::remove_file(dst);
-                return Err(format!("Destination sync failed: {e}"));
-            }
-            drop(output);
-            let dst_size = std::fs::metadata(dst).map_err(|e| format!("Cannot verify destination: {e}"))?.len();
-            let src_size = std::fs::metadata(src).map_err(|e| format!("Cannot verify source: {e}"))?.len();
-            if dst_size != src_size || copied != src_size { let _ = std::fs::remove_file(dst); return Err("Cross-volume copy verification failed; source preserved.".into()); }
-            reject_link_components(src)?;
-            reject_link_components(dst)?;
-            std::fs::remove_file(src).map_err(|e| format!("Copied and verified to {}; source removal failed: {e}", dst.display()))?;
-            Ok(MoveReceipt { source: src.to_path_buf(), destination: dst.to_path_buf(), bytes: copied, copied_across_volume: true })
-        }
-        Err(e) => Err(format!("Move failed: {e}")),
-    }
-}
-
-pub(crate) fn move_path(src: &Path, dst: &Path) -> Result<(), String> {
-    move_path_receipt(src, dst).map(|_| ())
-}
-
 pub(crate) fn bucket_dir(slug: &str, bucket: &str) -> Result<PathBuf, String> {
     if bucket != "archive" && bucket != "trash" {
         return Err(format!("Unknown bucket: {bucket}"));
@@ -583,15 +555,21 @@ mod windows_path_tests {
 
     #[test]
     fn canonical_root_comparison_ignores_windows_case() {
-        let root = Path::new(r"C:\TEMP\AIDE-M15A-PASS2\test-project");
-        let candidate = Path::new(r"c:\temp\aide-m15a-pass2\TEST-PROJECT\context\milestones\M3.md");
-        let sibling = Path::new(r"C:\TEMP\AIDE-M15A-PASS2\test-project-evil\M3.md");
-
-        assert!(path_is_within(candidate, root));
-        assert_eq!(
-            relative_to_root(candidate, root),
-            Some(Path::new(r"context\milestones\M3.md").to_path_buf())
-        );
-        assert!(!path_is_within(sibling, root));
+        let parent = std::env::temp_dir();
+        let name = format!("AideCase-{}", std::process::id());
+        let root = parent.join(&name);
+        std::fs::create_dir(&root).unwrap();
+        let alternate = parent.join(name.to_lowercase());
+        let candidate = alternate.join(r"context\milestones\M3.md");
+        let sibling = parent.join(format!("{name}-evil")).join("M3.md");
+        assert!(!path_is_within(&sibling, &root));
+        if alternate.exists() {
+            assert_eq!(relative_to_root(&candidate, &root), Some(Path::new(r"context\milestones\M3.md").to_owned()));
+        } else {
+            std::fs::create_dir(&alternate).unwrap();
+            assert!(!path_is_within(&candidate, &root));
+            std::fs::remove_dir(alternate).unwrap();
+        }
+        std::fs::remove_dir(root).unwrap();
     }
 }

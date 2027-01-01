@@ -137,7 +137,7 @@ pub(crate) fn choose_checklist(
         checked_folder(&cfg, root, "AIDE", true)?;
     }
     let target = root.join(&destination);
-    if std::fs::read_to_string(&path).map_err(|e| e.to_string())? != raw
+    if crate::filesystem::read_config(&managed::config_root()?, &path)? != raw
         || read(&cfg, &destination)? != files[dest]
     {
         return Err("Configuration or tasks changed. Review again.".into());

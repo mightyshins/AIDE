@@ -248,7 +248,7 @@ pub(crate) fn move_shared(
         moves.push((src, dst));
     }
     managed::move_batch(&cfg, &moves)?;
-    list_shared(slug, folder).map_err(|e| format!("Moved {} files to {dest}. Refresh failed: {e}", moves.len()))
+    list_shared(slug, folder).map_err(|e| format!("Change committed. Moved {} files to {dest}. Refresh failed: {e}", moves.len()))
 }
 
 pub(crate) fn move_tab_file(
@@ -284,7 +284,7 @@ pub(crate) fn move_tab_file(
         return Err(format!("{name} no longer in {tab}."));
     }
     let receipt = managed::move_file(&cfg, &src, &dst)?;
-    list_dir(&dir).map_err(|e| format!("Moved to {}. Refresh failed: {e}", receipt.destination.display()))
+    list_dir(&dir).map_err(|e| format!("Change committed. Moved to {}. Refresh failed: {e}", receipt.destination.display()))
 }
 
 pub(crate) fn rename_file(
@@ -306,7 +306,7 @@ pub(crate) fn rename_file(
     let dst = dir.join(&new_name);
     ensure_inside(&cfg, &dst)?;
     let receipt = managed::move_file(&cfg, &src, &dst)?;
-    list_dir(&dir).map_err(|e| format!("Renamed to {}. Refresh failed: {e}", receipt.destination.display()))
+    list_dir(&dir).map_err(|e| format!("Change committed. Renamed to {}. Refresh failed: {e}", receipt.destination.display()))
 }
 
 pub(crate) fn save_file(
@@ -396,9 +396,9 @@ pub(crate) fn archive_file(
     }
     let receipt = managed::store(&cfg, &src, &bucket, &name)?;
     let stored = receipt.destination.file_name().and_then(|n| n.to_str())
-        .ok_or_else(|| format!("Stored at {}. Cannot display name.", receipt.destination.display()))?;
+        .ok_or_else(|| format!("Change committed. Stored at {}. Cannot display name.", receipt.destination.display()))?;
     Ok(StoredInfo {
-        files: list_dir(&dir).map_err(|e| format!("Stored as {stored}. Refresh failed: {e}"))?,
+        files: list_dir(&dir).map_err(|e| format!("Change committed. Stored as {stored}. Refresh failed: {e}"))?,
         stored_name: stored.to_owned(),
         bucket,
     })
@@ -419,5 +419,5 @@ pub(crate) fn restore_file(
         return Err("Read-only location.".into());
     }
     let receipt = managed::restore(&cfg, &bucket, &stored_name, &dst)?;
-    list_dir(&dir).map_err(|e| format!("Restored to {}. Refresh failed: {e}", receipt.destination.display()))
+    list_dir(&dir).map_err(|e| format!("Change committed. Restored to {}. Refresh failed: {e}", receipt.destination.display()))
 }

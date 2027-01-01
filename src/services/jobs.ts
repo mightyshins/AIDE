@@ -130,14 +130,19 @@ export async function startJob(cmd: string, name: string, demoDone?: () => void)
 }
 
 export async function runHousekeeping(name: string, undo: boolean, expected: string[] = []) {
+  let committed = false;
   try {
     if (ui.invokeFn) {
       const r = await ui.invokeFn(undo ? "undo_housekeeping" : "run_housekeeping",
         { slug: ui.current.slug, name, expected });
       ui.hkUndo[name] = !undo && r.can_undo;
+      committed = true;
       setToast(`${name}: ${r.moved.length} ${undo ? "restored" : "moved"}${r.skipped.length ? `, skipped ${r.skipped.join(", ")}` : ""}.`, "success");
       ui.notifications = await ui.invokeFn("notifications_list");
     } else { ui.hkUndo[name] = !undo; setToast(`${name}: 0 ${undo ? "restored" : "moved"} (demo).`, "success"); }
-  } catch (e) { setToast(String(e), "error"); }
+  } catch (e) {
+    if (String(e).startsWith("Check move state.")) ui.hkUndo[name] = false;
+    setToast((committed ? "Housekeeping completed. Notification refresh failed: " : "") + String(e), "error");
+  }
   render();
 }

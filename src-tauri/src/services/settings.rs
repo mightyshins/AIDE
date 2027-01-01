@@ -19,7 +19,7 @@ pub(crate) fn editable_config(slug: &str) -> Result<(PathBuf, String, Config), S
         {
             continue;
         }
-        let raw = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let raw = crate::filesystem::read_config(&dir, &path)?;
         if let Ok((cfg, _)) = parse_and_validate(&raw) {
             if cfg.project.slug == slug {
                 matches.push((path, raw, cfg));
@@ -315,7 +315,7 @@ fn save_job(
     if !validation.ok {
         return Err(validation.errors.join("\n"));
     }
-    if std::fs::read_to_string(&path).map_err(|e| e.to_string())? != raw {
+    if crate::filesystem::read_config(&managed::config_root()?, &path)? != raw {
         return Err("Project configuration changed. Try again.".into());
     }
     for suffix in ["bak", "tmp"] {
@@ -385,13 +385,13 @@ pub(crate) fn add_project_folder(
     if !validation.ok {
         return Err(validation.errors.join("\n"));
     }
-    if std::fs::read_to_string(&path).map_err(|e| e.to_string())? != raw {
+    if crate::filesystem::read_config(&managed::config_root()?, &path)? != raw {
         return Err("Project configuration changed. Try again.".into());
     }
     let created = if create { Some(managed::new_folder(&cfg, &target)?) } else { None };
     if let Err(error) = managed::save_config(&path, &raw, &updated) {
         if let Some(folder) = created {
-            if std::fs::read_to_string(&path).ok().as_ref() != Some(&raw) {
+            if managed::config_root().and_then(|dir| crate::filesystem::read_config(&dir, &path)).ok().as_ref() != Some(&raw) {
                 return Err(format!("{error}. Configuration uncertain. Kept {}.", target.display()));
             }
             managed::undo_empty_folder(&folder).map_err(|e| {

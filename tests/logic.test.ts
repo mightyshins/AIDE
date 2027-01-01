@@ -204,3 +204,12 @@ test("M7 empty/loading/toast copy", () => {
   assert.ok((toastAutoDismissMs("success") ?? 0) > 0);
   assert.match(APP_VERSION, /^\d+\.\d+\.\d+$/);
 });
+
+import { undoFailure } from "../src/lib/undo.ts";
+
+test("Undo keeps a retry for collisions but never repeats committed or uncertain moves", () => {
+  assert.equal(undoFailure("Destination already exists.").retry, true);
+  assert.equal(undoFailure("Change committed. Restored file. Refresh failed: busy").retry, false);
+  assert.equal(undoFailure(new Error("Check move state. Verification failed.")).retry, false);
+  assert.equal(undoFailure("Move failed: collision").message, "Move failed: collision");
+});

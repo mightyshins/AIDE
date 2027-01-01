@@ -1,17 +1,7 @@
 use super::*;
 
 fn managed(cfg: &Config, path: &Path) -> Result<CheckedTarget, String> {
-    ensure_inside(cfg, path)?;
-    let root = whitelist_roots(cfg).into_iter()
-        .filter(|root| path_is_within(path, root))
-        .max_by_key(|root| root.components().count())
-        .ok_or("Missing allowed root.")?;
-    let class = if cfg.shared.as_ref().is_some_and(|s| path_is_within(path, Path::new(&s.root))) {
-        RootClass::Shared
-    } else {
-        RootClass::Project
-    };
-    checked_target(class, &root, path, LinkPolicy::RejectLinks)
+    allowed(cfg, path)
 }
 
 pub(super) fn require(target: &CheckedTarget, state: LeafState) -> Result<(), String> {
@@ -56,7 +46,7 @@ fn publish(target: CheckedTarget, text: &str, expected: LeafState) -> Result<Wri
 fn transfer(src: &CheckedTarget, dst: &CheckedTarget) -> Result<MoveReceipt, String> {
     require(src, LeafState::File)?;
     require(dst, LeafState::Missing)?;
-    move_path_receipt(&src.path, &dst.path)
+    movement::transfer_file(&src.path, &dst.path)
 }
 
 pub(crate) fn move_file(cfg: &Config, src: &Path, dst: &Path) -> Result<MoveReceipt, String> {
@@ -77,6 +67,7 @@ pub(crate) fn move_batch(cfg: &Config, moves: &[(PathBuf, PathBuf)]) -> Result<(
         match transfer(src, dst) {
             Ok(receipt) => completed.push(receipt),
             Err(error) => {
+                let mut uncertain = error.starts_with("Check move state.");
                 let mut message = format!("Move failed for {} to {}: {error}", src.path.display(), dst.path.display());
                 for ((old, new), receipt) in plan.iter().zip(&completed).rev() {
                     let rollback = require(new, LeafState::File).and_then(|_| {
@@ -88,11 +79,15 @@ pub(crate) fn move_batch(cfg: &Config, moves: &[(PathBuf, PathBuf)]) -> Result<(
                     });
                     let status = match rollback {
                         Ok(_) => "restored".to_owned(),
-                        Err(e) => format!("rollback failed, check both locations: {e}"),
+                        Err(e) => {
+                            uncertain = true;
+                            format!("rollback failed, check both locations: {e}")
+                        }
                     };
                     message.push_str(&format!("\nMoved {} to {} — {status}.",
                         receipt.source.display(), receipt.destination.display()));
                 }
+                if uncertain { message.insert_str(0, "Check move state. "); }
                 return Err(message);
             }
         }
