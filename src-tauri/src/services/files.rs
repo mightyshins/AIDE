@@ -1,9 +1,11 @@
+use crate::filesystem::managed::routed::Files;
+use crate::operations::Action;
 use crate::config::Config;
 use crate::filesystem::{
-    checked_folder, ensure_inside, exchange_root, managed, plain_filename,
+    checked_folder, ensure_inside, exchange_root, plain_filename,
     resolve_file, resolve_file_sub, shared_dir, subdir_path, tab_dir,
 };
-use crate::models::{FileEntry, Preview, StoredInfo};
+use crate::models::{FileChange, FileEntry, Preview, StoredInfo};
 use crate::services::handoff;
 use crate::storage::find_config;
 use std::path::Path;
@@ -213,7 +215,8 @@ pub(crate) fn move_shared(
     name: String,
     dest: String,
     attachments: Option<Vec<String>>,
-) -> Result<Vec<FileEntry>, String> {
+    undo_ids: Option<Vec<uuid::Uuid>>,
+) -> Result<FileChange, String> {
     static MAIL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = MAIL_LOCK
         .lock()
@@ -223,8 +226,7 @@ pub(crate) fn move_shared(
     }
     let cfg = find_config(&slug)?;
     let source = shared_dir(&cfg, &folder)?;
-    shared_dir(&cfg, &dest)?;
-    let target = checked_folder(&cfg, Path::new(&exchange_root(&cfg)), &dest, true)?;
+    let target = shared_dir(&cfg, &dest)?;
     let mut names = attachments.unwrap_or_default();
     if !names.is_empty() {
         let mailbox = folder.strip_suffix("/read").unwrap_or(&folder);
@@ -247,8 +249,10 @@ pub(crate) fn move_shared(
         let dst = target.join(&entry);
         moves.push((src, dst));
     }
-    managed::move_batch(&cfg, &moves)?;
-    list_shared(slug, folder).map_err(|e| format!("Change committed. Moved {} files to {dest}. Refresh failed: {e}", moves.len()))
+    let ids = Files::open(&cfg)?.batch(&moves, undo_ids, || {
+        checked_folder(&cfg, Path::new(&exchange_root(&cfg)), &dest, true).map(|_| ())
+    })?;
+    list_shared(slug, folder).map(|files| FileChange { files, ids }).map_err(|e| format!("Change committed. Moved {} files to {dest}. Refresh failed: {e}", moves.len()))
 }
 
 pub(crate) fn move_tab_file(
@@ -258,7 +262,8 @@ pub(crate) fn move_tab_file(
     dest_tab: String,
     subdir: Option<String>,
     dest_subdir: Option<String>,
-) -> Result<Vec<FileEntry>, String> {
+    undo_ids: Option<Vec<uuid::Uuid>>,
+) -> Result<FileChange, String> {
     if tab == dest_tab {
         return Err("Already in that tab.".into());
     }
@@ -283,8 +288,8 @@ pub(crate) fn move_tab_file(
     if !src.exists() {
         return Err(format!("{name} no longer in {tab}."));
     }
-    let receipt = managed::move_file(&cfg, &src, &dst)?;
-    list_dir(&dir).map_err(|e| format!("Change committed. Moved to {}. Refresh failed: {e}", receipt.destination.display()))
+    let (receipt, id) = Files::open(&cfg)?.move_file(&src, &dst, Action::Move, undo_ids)?;
+    list_dir(&dir).map(|files| FileChange { files, ids: vec![id] }).map_err(|e| format!("Change committed. Moved to {}. Refresh failed: {e}", receipt.destination.display()))
 }
 
 pub(crate) fn rename_file(
@@ -293,7 +298,8 @@ pub(crate) fn rename_file(
     location: String,
     name: String,
     new_name: String,
-) -> Result<Vec<FileEntry>, String> {
+    undo_ids: Option<Vec<uuid::Uuid>>,
+) -> Result<FileChange, String> {
     plain_filename(&new_name)?;
     let cfg = find_config(&slug)?;
     let (src, ro, dir) = resolve_file(&cfg, &kind, &location, &name)?;
@@ -305,8 +311,8 @@ pub(crate) fn rename_file(
     }
     let dst = dir.join(&new_name);
     ensure_inside(&cfg, &dst)?;
-    let receipt = managed::move_file(&cfg, &src, &dst)?;
-    list_dir(&dir).map_err(|e| format!("Change committed. Renamed to {}. Refresh failed: {e}", receipt.destination.display()))
+    let (receipt, id) = Files::open(&cfg)?.move_file(&src, &dst, Action::Rename, undo_ids)?;
+    list_dir(&dir).map(|files| FileChange { files, ids: vec![id] }).map_err(|e| format!("Change committed. Renamed to {}. Refresh failed: {e}", receipt.destination.display()))
 }
 
 pub(crate) fn save_file(
@@ -331,7 +337,7 @@ pub(crate) fn save_file(
     if !path.is_file() {
         return Err(format!("{name} is not a file."));
     }
-    let receipt = managed::save(&cfg, &path, &text)?;
+    let receipt = Files::open(&cfg)?.save(&path, &text)?;
     preview_path(&cfg, &path, ro).map_err(|e| format!("Saved {} bytes. Preview failed: {e}", receipt.bytes))
 }
 
@@ -394,10 +400,11 @@ pub(crate) fn archive_file(
     if !src.exists() {
         return Err(format!("{name} no longer there."));
     }
-    let receipt = managed::store(&cfg, &src, &bucket, &name)?;
+    let (receipt, id) = Files::open(&cfg)?.store(&src, &bucket, &name)?;
     let stored = receipt.destination.file_name().and_then(|n| n.to_str())
         .ok_or_else(|| format!("Change committed. Stored at {}. Cannot display name.", receipt.destination.display()))?;
     Ok(StoredInfo {
+        ids: vec![id],
         files: list_dir(&dir).map_err(|e| format!("Change committed. Stored as {stored}. Refresh failed: {e}"))?,
         stored_name: stored.to_owned(),
         bucket,
@@ -411,6 +418,7 @@ pub(crate) fn restore_file(
     name: String,
     bucket: String,
     stored_name: String,
+    undo_ids: Option<Vec<uuid::Uuid>>,
 ) -> Result<Vec<FileEntry>, String> {
     plain_filename(&stored_name)?;
     let cfg = find_config(&slug)?;
@@ -418,6 +426,6 @@ pub(crate) fn restore_file(
     if ro {
         return Err("Read-only location.".into());
     }
-    let receipt = managed::restore(&cfg, &bucket, &stored_name, &dst)?;
+    let receipt = Files::open(&cfg)?.restore(&bucket, &stored_name, &dst, undo_ids)?;
     list_dir(&dir).map_err(|e| format!("Change committed. Restored to {}. Refresh failed: {e}", receipt.destination.display()))
 }

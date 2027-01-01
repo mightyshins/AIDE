@@ -295,10 +295,11 @@ fn reserve_backup(path: &Path) -> Result<(PathBuf, File), String> {
 
 /// Create a collision-safe backup, then atomically replace through a unique sibling temp.
 pub(crate) fn write_with_backup(path: &Path, text: &str) -> Result<(), String> {
-    write_receipt(path, text, None).map(|_| ())
+    write_receipt(path, text, None, None).map(|_| ())
 }
 
-fn write_receipt(path: &Path, text: &str, target: Option<&CheckedTarget>) -> Result<WriteReceipt, String> {
+fn write_receipt(path: &Path, text: &str, target: Option<&CheckedTarget>,
+                 expected: Option<&crate::operations::Identity>) -> Result<WriteReceipt, String> {
     reject_link_components(path)?;
     let parent = path.parent().ok_or_else(|| "File has no parent directory.".to_string())?;
     let name = path.file_name().ok_or_else(|| "File has no name.".to_string())?.to_string_lossy().to_string();
@@ -338,6 +339,14 @@ fn write_receipt(path: &Path, text: &str, target: Option<&CheckedTarget>) -> Res
         reject_link_components(&tmp)?;
         if let Some(checked) = target {
             managed::require(checked, checked.leaf)?;
+            if let Some(identity) = expected {
+                let bak = backup.as_ref().ok_or("Missing edit backup.")?;
+                let prior = checked_target(checked.class, &checked.root, bak, checked.link_policy)?;
+                if &crate::operations::Identity::checked(&prior)? != identity
+                    || &crate::operations::Identity::checked(checked)? != identity {
+                    return Err(format!("File changed before replacement. Check backup {}.", bak.display()));
+                }
+            }
         }
         if backup.is_some() {
             replace_file_atomic(&tmp, path)?;

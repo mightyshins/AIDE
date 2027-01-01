@@ -14,7 +14,21 @@ pub(crate) struct Identity {
 
 impl Identity {
     pub fn capture(cfg: &Config, path: &Path) -> Result<Self, String> {
-        filesystem::ensure_inside(cfg, path)?;
+        Self::capture_with(path, || filesystem::ensure_inside(cfg, path))
+    }
+
+    pub fn checked(target: &filesystem::CheckedTarget) -> Result<Self, String> {
+        Self::capture_with(&target.path, || {
+            let now = filesystem::checked_target(target.class, &target.root, &target.path, target.link_policy)?;
+            if now.path != target.path || now.leaf != filesystem::LeafState::File {
+                return Err("File changed during identity capture.".into());
+            }
+            Ok(())
+        })
+    }
+
+    fn capture_with(path: &Path, check: impl Fn() -> Result<(), String>) -> Result<Self, String> {
+        check()?;
         let mut file = File::open(path).map_err(|e| e.to_string())?;
         let before = file.metadata().map_err(|e| e.to_string())?;
         if !before.is_file() { return Err("Expected a regular file.".into()); }
@@ -27,7 +41,7 @@ impl Identity {
             hash.update(&buf[..n]);
             bytes += n as u64;
         }
-        filesystem::ensure_inside(cfg, path)?;
+        check()?;
         let after = file.metadata().map_err(|e| e.to_string())?;
         if bytes != before.len() || bytes != after.len()
             || before.modified().map_err(|e| e.to_string())? != after.modified().map_err(|e| e.to_string())?
@@ -50,7 +64,7 @@ pub(crate) struct Target {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum Action {
-    Create, Edit, Move, Rename, Trash, Restore, Deploy, Housekeeping, Provision, Undo, Cleanup,
+    Create, Edit, Move, Rename, Archive, Trash, Restore, Deploy, Housekeeping, Provision, Undo, Cleanup,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -67,6 +81,8 @@ pub(crate) struct Plan {
     pub action: Action,
     pub source: Option<Target>,
     pub destination: Target,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected: Option<EntryState>,
     pub actor: Actor,
     pub authority: String,
     pub reason: String,
@@ -84,6 +100,8 @@ pub(crate) struct UndoReceipt {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum Step {
     Planned(Plan),
+    Failed(String),
+    Uncertain(String),
     Committed { path: PathBuf, undo: Option<UndoReceipt> },
     Verified(Target),
     Recorded,
@@ -97,7 +115,7 @@ pub(crate) struct Event {
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub(crate) enum Phase { Planned, Committed, Verified, Recorded }
+pub(crate) enum Phase { Planned, Failed, Uncertain, Committed, Verified, Recorded }
 
 #[derive(Debug)]
 pub(crate) struct Status {
@@ -140,6 +158,9 @@ impl Replay {
                 return Err("Duplicate or incomplete operation plan.".into());
             }
             if let Some(original) = plan.reverses {
+                if self.operations.values().any(|s| s.plan.reverses == Some(original) && s.phase != Phase::Failed) {
+                    return Err("Undo already attempted. Check operation history.".into());
+                }
                 let prior = self.operations.get(&original).ok_or("Unknown original operation.")?;
                 let receipt = prior.undo.as_ref().ok_or("Original has no undo receipt.")?;
                 if prior.phase != Phase::Recorded || plan.project != prior.plan.project
@@ -154,6 +175,8 @@ impl Replay {
         } else {
             let current = self.operations.get_mut(&event.id).ok_or("Operation has no plan.")?;
             match (&event.step, current.phase) {
+                (Step::Failed(_), Phase::Planned) => current.phase = Phase::Failed,
+                (Step::Uncertain(_), Phase::Planned) => current.phase = Phase::Uncertain,
                 (Step::Committed { path, undo }, Phase::Planned)
                     if path == &current.plan.destination.path
                         && undo.as_ref().is_none_or(|u| u.original == event.id) => {
@@ -161,7 +184,8 @@ impl Replay {
                     current.phase = Phase::Committed;
                 }
                 (Step::Verified(result), Phase::Committed)
-                    if result.path == current.plan.destination.path => {
+                    if result.path == current.plan.destination.path
+                        && current.plan.expected.as_ref().is_none_or(|state| state == &result.state) => {
                     current.verified = Some(result.clone());
                     current.phase = Phase::Verified;
                 }

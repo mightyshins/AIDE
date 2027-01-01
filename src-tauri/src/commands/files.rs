@@ -1,4 +1,4 @@
-use crate::models::{FileEntry, Preview, StoredInfo};
+use crate::models::{FileChange, FileEntry, Preview, StoredInfo};
 
 #[tauri::command]
 pub fn list_tab_files(
@@ -36,8 +36,9 @@ pub fn move_shared(
     name: String,
     dest: String,
     attachments: Option<Vec<String>>,
-) -> Result<Vec<FileEntry>, String> {
-    crate::services::files::move_shared(slug, folder, name, dest, attachments)
+    undo_ids: Option<Vec<uuid::Uuid>>,
+) -> Result<FileChange, String> {
+    crate::services::files::move_shared(slug, folder, name, dest, attachments, undo_ids)
 }
 
 #[tauri::command]
@@ -48,8 +49,9 @@ pub fn move_tab_file(
     dest_tab: String,
     subdir: Option<String>,
     dest_subdir: Option<String>,
-) -> Result<Vec<FileEntry>, String> {
-    crate::services::files::move_tab_file(slug, tab, name, dest_tab, subdir, dest_subdir)
+    undo_ids: Option<Vec<uuid::Uuid>>,
+) -> Result<FileChange, String> {
+    crate::services::files::move_tab_file(slug, tab, name, dest_tab, subdir, dest_subdir, undo_ids)
 }
 
 #[tauri::command]
@@ -59,8 +61,9 @@ pub fn rename_file(
     location: String,
     name: String,
     new_name: String,
-) -> Result<Vec<FileEntry>, String> {
-    crate::services::files::rename_file(slug, kind, location, name, new_name)
+    undo_ids: Option<Vec<uuid::Uuid>>,
+) -> Result<FileChange, String> {
+    crate::services::files::rename_file(slug, kind, location, name, new_name, undo_ids)
 }
 
 #[tauri::command]
@@ -116,6 +119,7 @@ pub fn restore_file(
     name: String,
     bucket: String,
     stored_name: String,
+    undo_ids: Option<Vec<uuid::Uuid>>,
 ) -> Result<Vec<FileEntry>, String> {
-    crate::services::files::restore_file(slug, kind, location, name, bucket, stored_name)
+    crate::services::files::restore_file(slug, kind, location, name, bucket, stored_name, undo_ids)
 }

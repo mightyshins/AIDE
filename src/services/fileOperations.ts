@@ -53,6 +53,7 @@ export async function moveShared(name: string, dest: SharedFolder, confirm = tru
     if (!(await ask(verb + "?", name + "\n" + from + " → " + dest, verb))) return;
     if (project !== ui.current.slug || from !== ui.sharedFolder) return;
   }
+  let ids: string[] | undefined;
   try {
     if (ui.invokeFn) {
       const slug = ui.current.slug;
@@ -67,13 +68,14 @@ export async function moveShared(name: string, dest: SharedFolder, confirm = tru
       }
       const entries = await ui.invokeFn("move_shared", { slug, folder: from, name, dest, attachments });
       if (slug !== ui.current.slug || from !== ui.sharedFolder) return;
-      ui.sharedFiles = entries;
+      ui.sharedFiles = entries.files;
+      ids = entries.ids;
       void syncMail();
     }
     else { demoMove("shared", from, dest, name); ui.sharedFiles = demoShared[from]; }
     ui.preview = null; ui.previewCtx = null;
     ui.loading = "";
-    if (record) ui.lastUndo = { label: `Moved ${name} → ${dest}.`, undo: { type: "move-shared", name, from, to: dest, attachments } };
+    if (record) ui.lastUndo = { ids, label: `Moved ${name} → ${dest}.`, undo: { type: "move-shared", name, from, to: dest, attachments } };
     setToast(`Moved ${name} → ${dest}.`, "success");
   } catch (e) { setToast(String(e), "error"); }
   render();
@@ -86,15 +88,17 @@ export async function moveTabFile(name: string, destTab: string) {
   if (dirtyPreview()) { setToast("Save or discard the draft before moving files.", "error"); render(); return; }
   if (!(await ask("Move file?", name + "\n" + [from, subdir].filter(Boolean).join("/") + " → " + destTab, "Move"))) return;
   if (slug !== ui.current.slug || from !== ui.fileTab || subdir !== ui.fileSubdir) return;
+  let ids: string[] | undefined;
   try {
     if (ui.invokeFn) {
       const files = await ui.invokeFn("move_tab_file", {slug, tab:from, name, destTab, subdir});
       if (slug !== ui.current.slug) return;
-      if (ui.fileTab === from && ui.fileSubdir === subdir) ui.tabFiles = files;
+      if (ui.fileTab === from && ui.fileSubdir === subdir) ui.tabFiles = files.files;
+      ids = files.ids;
     } else { demoMove("tab", from, destTab, name); ui.tabFiles = demoTabFiles[from]; }
     ui.preview = null; ui.previewCtx = null;
     const label = `Moved ${name} → ${destTab}.`;
-    ui.lastUndo = { label, undo: { type: "move-tab", name, from, to: destTab, subdir } };
+    ui.lastUndo = { ids, label, undo: { type: "move-tab", name, from, to: destTab, subdir } };
     setToast(label, "success");
   } catch (e) { setToast(String(e), "error"); }
   render();
@@ -102,9 +106,13 @@ export async function moveTabFile(name: string, destTab: string) {
 
 export async function renameFile(kind: "tab" | "shared", name: string, newName: string, record = true) {
   const location = kind === "tab" ? ui.fileTab : ui.sharedFolder;
+  let ids: string[] | undefined;
   try {
-    if (ui.invokeFn) setFiles(kind, await ui.invokeFn("rename_file",
-      { slug: ui.current.slug, kind, location, name, newName }));
+    if (ui.invokeFn) {
+      const result = await ui.invokeFn("rename_file", { slug: ui.current.slug, kind, location, name, newName });
+      ids = result.ids;
+      setFiles(kind, result.files);
+    }
     else {
       const list = demoList(kind, location);
       if (list.some((f) => f.name === newName)) throw `${newName} already exists — not overwriting.`;
@@ -115,7 +123,7 @@ export async function renameFile(kind: "tab" | "shared", name: string, newName: 
       setFiles(kind, list);
     }
     ui.preview = null; ui.previewCtx = null;
-    if (record) ui.lastUndo = { label: `Renamed ${name} → ${newName}.`,
+    if (record) ui.lastUndo = { ids, label: `Renamed ${name} → ${newName}.`,
       undo: { type: "rename", kind, location, from: name, to: newName } };
     setToast(`Renamed ${name} → ${newName}.`, "success");
   } catch (e) { if (!record) throw e; await showError("Rename failed", name + " → " + newName + "\n" + String(e)); }
@@ -130,9 +138,10 @@ export async function archiveFile(kind: "tab" | "shared", name: string, bucket: 
   if (slug !== ui.current.slug || location !== (kind === "tab" ? ui.fileTab : ui.sharedFolder)) return;
   try {
     let stored: string;
+    let ids: string[] | undefined;
     if (ui.invokeFn) {
       const r = await ui.invokeFn("archive_file", { slug: ui.current.slug, kind, location, name, bucket });
-      setFiles(kind, r.files); stored = r.stored_name;
+      setFiles(kind, r.files); stored = r.stored_name; ids = r.ids;
     } else {
       const list = demoList(kind, location);
       const i = list.findIndex((f) => f.name === name);
@@ -142,7 +151,7 @@ export async function archiveFile(kind: "tab" | "shared", name: string, bucket: 
       setFiles(kind, list);
     }
     ui.preview = null; ui.previewCtx = null;
-    ui.lastUndo = { label: `${bucket === "trash" ? "Trashed" : "Archived"} ${name}.`,
+    ui.lastUndo = { ids, label: `${bucket === "trash" ? "Trashed" : "Archived"} ${name}.`,
       undo: { type: "stored", kind, location, name, bucket, stored } };
     setToast(ui.lastUndo.label, "success");
   } catch (e) { setToast(String(e), "error"); }
@@ -162,7 +171,7 @@ export async function executeUndo() {
     if (u.type === "move-shared") {
       // Do not call the interactive helper: it handles its own errors.
       if (ui.invokeFn) await ui.invokeFn("move_shared", {
-        slug, folder: u.to, dest: u.from, name: u.name, attachments: u.attachments ?? []
+        undoIds: previous.ids ?? [], slug, folder: u.to, dest: u.from, name: u.name, attachments: u.attachments ?? []
       });
       else demoMove("shared", u.to, u.from, u.name);
     } else if (u.type === "copy-tab") {
@@ -170,12 +179,12 @@ export async function executeUndo() {
       await ui.invokeFn("undo_tab_copy", {slug, id: u.id});
     } else if (u.type === "move-tab") {
       if (ui.invokeFn) await ui.invokeFn("move_tab_file", {
-        slug, tab: u.to, name: u.name, destTab: u.from, destSubdir: u.subdir
+        undoIds: previous.ids ?? [], slug, tab: u.to, name: u.name, destTab: u.from, destSubdir: u.subdir
       });
       else demoMove("tab", u.to, u.from, u.name);
     } else if (u.type === "rename") {
       if (ui.invokeFn) await ui.invokeFn("rename_file", {
-        slug, kind: u.kind, location: u.location, name: u.to, newName: u.from
+        undoIds: previous.ids ?? [], slug, kind: u.kind, location: u.location, name: u.to, newName: u.from
       });
       else {
         const list = demoList(u.kind, u.location);
@@ -186,7 +195,7 @@ export async function executeUndo() {
       }
     } else {
       if (ui.invokeFn) await ui.invokeFn("restore_file", {
-        slug, kind: u.kind, location: u.location, name: u.name, bucket: u.bucket, storedName: u.stored
+        undoIds: previous.ids ?? [], slug, kind: u.kind, location: u.location, name: u.name, bucket: u.bucket, storedName: u.stored
       });
       else {
         const list = demoList(u.kind, u.location);

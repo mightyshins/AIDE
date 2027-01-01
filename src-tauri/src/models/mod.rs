@@ -102,7 +102,14 @@ pub(crate) struct Preview {
 }
 
 #[derive(Serialize)]
+pub(crate) struct FileChange {
+    pub(crate) files: Vec<FileEntry>,
+    pub(crate) ids: Vec<uuid::Uuid>,
+}
+
+#[derive(serde::Serialize)]
 pub(crate) struct StoredInfo {
+    pub(crate) ids: Vec<uuid::Uuid>,
     pub(crate) files: Vec<FileEntry>,
     pub(crate) stored_name: String,
     pub(crate) bucket: String,

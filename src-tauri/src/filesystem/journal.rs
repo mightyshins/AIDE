@@ -89,6 +89,9 @@ pub(crate) struct Journal {
 }
 
 impl Journal {
+    #[cfg(test)]
+    pub(crate) fn isolated(root: PathBuf) -> Self { Self { root } }
+
     pub fn app_data() -> Self { Self { root: crate::storage::data_dir() } }
 
     fn open(&self, append: bool) -> Result<Option<(File, PathBuf)>, String> {
@@ -180,7 +183,7 @@ mod tests {
         fn plan(&self) -> Plan {
             Plan {
                 project: "sample".into(), artifact: None, revision: None, action: Action::Create,
-                source: None, destination: Target {
+                source: None, expected: None, destination: Target {
                     path: self.0.root.join("note.md"), state: EntryState::Missing,
                 },
                 actor: Actor::default(), authority: "user".into(), reason: "capture".into(),

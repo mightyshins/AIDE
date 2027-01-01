@@ -1,4 +1,5 @@
 use super::*;
+pub(crate) mod routed;
 
 fn managed(cfg: &Config, path: &Path) -> Result<CheckedTarget, String> {
     allowed(cfg, path)
@@ -24,11 +25,16 @@ pub(crate) fn create(cfg: &Config, path: &Path, text: &str) -> Result<WriteRecei
 }
 
 fn publish(target: CheckedTarget, text: &str, expected: LeafState) -> Result<WriteReceipt, String> {
+    publish_checked(target, text, expected, None)
+}
+
+fn publish_checked(target: CheckedTarget, text: &str, expected: LeafState,
+                   identity: Option<&crate::operations::Identity>) -> Result<WriteReceipt, String> {
     if target.leaf != expected {
         return Err(format!("Unexpected file state at {}. Refresh and retry.", target.path.display()));
     }
     require(&target, expected)?;
-    let receipt = write_receipt(&target.path, text, Some(&target))?;
+    let receipt = write_receipt(&target.path, text, Some(&target), identity)?;
     let verify = || -> Result<(), String> {
         require(&target, LeafState::File)?;
         if std::fs::metadata(&receipt.destination).map_err(|e| e.to_string())?.len() != receipt.bytes {
@@ -47,10 +53,6 @@ fn transfer(src: &CheckedTarget, dst: &CheckedTarget) -> Result<MoveReceipt, Str
     require(src, LeafState::File)?;
     require(dst, LeafState::Missing)?;
     movement::transfer_file(&src.path, &dst.path)
-}
-
-pub(crate) fn move_file(cfg: &Config, src: &Path, dst: &Path) -> Result<MoveReceipt, String> {
-    transfer(&managed(cfg, src)?, &managed(cfg, dst)?)
 }
 
 pub(crate) fn move_batch(cfg: &Config, moves: &[(PathBuf, PathBuf)]) -> Result<(), String> {
@@ -102,6 +104,10 @@ fn bucket_target(cfg: &Config, bucket: &str, name: &str) -> Result<CheckedTarget
 }
 
 pub(crate) fn store(cfg: &Config, src: &Path, bucket: &str, name: &str) -> Result<MoveReceipt, String> {
+    transfer(&managed(cfg, src)?, &prepare_store(cfg, src, bucket, name)?)
+}
+
+fn prepare_store(cfg: &Config, src: &Path, bucket: &str, name: &str) -> Result<CheckedTarget, String> {
     plain_filename(name)?;
     plain_filename(&cfg.project.slug)?;
     if !matches!(bucket, "archive" | "trash") {
@@ -128,14 +134,10 @@ pub(crate) fn store(cfg: &Config, src: &Path, bucket: &str, name: &str) -> Resul
         let stored = if n == 1 { format!("{stamp}-{name}") } else { format!("{stamp}-{n}-{name}") };
         let target = bucket_target(cfg, bucket, &stored)?;
         if target.leaf == LeafState::Missing {
-            return transfer(&source, &target);
+            return Ok(target);
         }
     }
     Err("No available storage name.".into())
-}
-
-pub(crate) fn restore(cfg: &Config, bucket: &str, stored: &str, dst: &Path) -> Result<MoveReceipt, String> {
-    transfer(&bucket_target(cfg, bucket, stored)?, &managed(cfg, dst)?)
 }
 
 pub(crate) fn new_folder(cfg: &Config, path: &Path) -> Result<CheckedTarget, String> {

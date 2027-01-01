@@ -112,7 +112,7 @@ class WorkspaceState {
 
   listNote = "";
 
-  lastUndo: { label: string; undo: Undo } | null = null;
+  lastUndo: { label: string; undo: Undo; ids?: string[] } | null = null;
   jobs: JobInfo[] = [];
   notifications: NotificationInfo[] = [];
   bellOpen = false;
