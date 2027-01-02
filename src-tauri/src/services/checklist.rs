@@ -1,7 +1,7 @@
 use crate::config::Config;
 use crate::filesystem::{
     checked_folder, ensure_inside, exchange_root, milestone_dir, plain_filename, tab_dir,
-    managed, checked_read_path, RootClass, LeafState,
+    managed::routed::Files, checked_read_path, RootClass, LeafState,
 };
 use crate::models::{
     ActionInfo, DeployInfo, HousekeepingInfo, Item, MilestoneInfo, ProjectState, TabInfo,
@@ -353,7 +353,7 @@ fn skip_from_now_to_capture_preserves_blocks_and_move_guards() {
     assert!(change_task(nested, "skip", 0, None, "").is_err());
 }
 
-static TASK_UNDO: std::sync::Mutex<Option<(PathBuf, String, String)>> = std::sync::Mutex::new(None);
+static TASK_UNDO: std::sync::Mutex<Option<(PathBuf, String, String, uuid::Uuid)>> = std::sync::Mutex::new(None);
 
 pub(crate) fn task_change(
     slug: String,
@@ -387,19 +387,20 @@ pub(crate) fn task_change(
         return Err("Checklist changed. Refresh and try again.".into());
     }
     let updated = if op == "undo" {
-        let (_, before, _) = undo
+        let (_, before, _, _) = undo
             .as_ref()
-            .filter(|(p, _, after)| p == &path && after == &md)
+            .filter(|(p, _, after, _)| p == &path && after == &md)
             .ok_or("Undo expired.")?;
         before.clone()
     } else {
         change_task(&md, &op, index, target, &title)?
     };
-    managed::save(&cfg, &path, &updated)?;
+    let reverse = if op == "undo" { undo.as_ref().map(|item| item.3) } else { None };
+    let id = Files::open(&cfg)?.edit(&path, &md, &updated, reverse, "checklist task")?;
     *undo = if op == "undo" {
         None
     } else {
-        Some((path, md, updated))
+        Some((path, md, updated, id))
     };
     drop(undo);
     Ok(project_state(&cfg, milestone))
@@ -441,7 +442,7 @@ fn edit_checklist(slug: &str, milestone: Option<u32>, skip: bool) -> Result<Proj
     if md.ends_with('\n') {
         text.push('\n');
     }
-    managed::save(&cfg, &path, &text)?;
+    Files::open(&cfg)?.edit(&path, &md, &text, None, "checklist done")?;
     Ok(project_state(&cfg, milestone))
 }
 
@@ -470,8 +471,9 @@ pub(crate) fn checklist_toggle(
     let row = lines.next().ok_or(changed)?;
     let start = offset + row.len() - row.trim_start().len() + 3;
     let end = offset + row.find(']').ok_or(changed)?;
+    let original = md.clone();
     md.replace_range(start..end, if checked { " " } else { "x" });
-    managed::save(&cfg, &path, &md)?;
+    Files::open(&cfg)?.edit(&path, &original, &md, None, "checklist toggle")?;
     Ok(project_state(&cfg, milestone))
 }
 
@@ -499,11 +501,11 @@ pub(crate) fn add_milestone(slug: String, title: String, expected: Option<u32>) 
     if n == u32::MAX || expected.is_some_and(|value| value != n) {
         return Err("Milestones changed. Refresh and try again.".into());
     }
-    let dir = checked_folder(&cfg, root, folder, true)?;
+    let dir = Files::open(&cfg)?.folder(root, folder)?;
     let path = dir.join(format!("M{n}.md"));
     ensure_inside(&cfg, &path)?;
     let body = format!("# M{n} — {title}\n\n## Scope\n\n## Acceptance\n\n- [ ] {title}\n");
-    managed::create(&cfg, &path, &body)?;
+    Files::open(&cfg)?.create(&path, &body, "add milestone")?;
     Ok(project_state(&cfg, Some(n)))
 }
 
@@ -531,7 +533,7 @@ pub(crate) fn capture_note(slug: String, title: String, body: String) -> Result<
             }
         })
         .collect();
-    checked_folder(&cfg, &root, "drafts", true)?;
+    Files::open(&cfg)?.folder(&root, "drafts")?;
     let content = format!("# {title}\n\n{body}\n");
     for i in 1..=1000 {
         let name = if i == 1 {
@@ -545,7 +547,7 @@ pub(crate) fn capture_note(slug: String, title: String, body: String) -> Result<
         if path.try_exists().map_err(|e| e.to_string())? {
             continue;
         }
-        managed::create(&cfg, &path, &content)?;
+        Files::open(&cfg)?.create(&path, &content, "capture note")?;
         return Ok(name);
     }
     Err("Choose another note title.".into())
@@ -564,7 +566,7 @@ pub(crate) fn quick_capture(slug: String, text: String) -> Result<ProjectState, 
         .unwrap_or_else(|| "Capture".into());
     let todo = checklist_setup::selected(&cfg).0;
     if todo == Path::new(&cfg.project.root).join("AIDE/TODO.md") {
-        checked_folder(&cfg, Path::new(&cfg.project.root), "AIDE", true)?;
+        Files::open(&cfg)?.folder(Path::new(&cfg.project.root), "AIDE")?;
     }
     ensure_inside(&cfg, &todo)?;
     let (md, existing) = match std::fs::read_to_string(&todo) {
@@ -608,9 +610,9 @@ pub(crate) fn quick_capture(slug: String, text: String) -> Result<ProjectState, 
     }
     let updated = lines.join("\n") + "\n";
     if existing {
-        managed::save(&cfg, &todo, &updated)?;
+        Files::open(&cfg)?.edit(&todo, &md, &updated, None, "quick capture")?;
     } else {
-        managed::create(&cfg, &todo, &updated)?;
+        Files::open(&cfg)?.create(&todo, &updated, "quick capture")?;
     }
     Ok(project_state(&cfg, None))
 }

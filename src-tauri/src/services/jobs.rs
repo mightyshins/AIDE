@@ -24,8 +24,8 @@ fn plans() -> &'static Mutex<HashMap<String, Vec<String>>> {
     static P: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
     P.get_or_init(|| Mutex::new(HashMap::new()))
 }
-fn undo_moves() -> &'static Mutex<HashMap<String, Vec<(PathBuf, managed::CopyStamp)>>> {
-    static U: OnceLock<Mutex<HashMap<String, Vec<(PathBuf, managed::CopyStamp)>>>> = OnceLock::new();
+fn undo_moves() -> &'static Mutex<HashMap<String, Vec<(PathBuf, managed::CopyStamp, uuid::Uuid)>>> {
+    static U: OnceLock<Mutex<HashMap<String, Vec<(PathBuf, managed::CopyStamp, uuid::Uuid)>>>> = OnceLock::new();
     U.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -636,26 +636,29 @@ pub fn run_housekeeping(cfg: &Config, name: &str, expected: Vec<String>) -> Resu
         plan.push((src, dst));
         moved.push(fname);
     }
-    if !plan.is_empty() {
-        managed::ensure_directory(cfg, &dest_dir)?;
-        let (_, _, current) = housekeeping_plan(cfg, name)?;
-        if current != expected {
-            return Err("Matching files changed. Review housekeeping again.".into());
-        }
-        managed::move_batch(cfg, &plan)?;
-    }
+    let ids = if !plan.is_empty() {
+        let files = managed::routed::Files::open(cfg)?;
+        files.move_items(&plan, None, true, || {
+            files.ensure_directory(&dest_dir)?;
+            let (_, _, current) = housekeeping_plan(cfg, name)?;
+            if current != expected {
+                return Err("Matching files changed. Review housekeeping again.".into());
+            }
+            Ok(())
+        })?
+    } else { Vec::new() };
     let can_undo = h.undo && !plan.is_empty();
     if !plan.is_empty() {
         history.remove(&key);
     }
     if can_undo {
         let mut undo = Vec::new();
-        for (src, dst) in plan {
+        for ((src, dst), id) in plan.into_iter().zip(ids) {
             let stamp = managed::CopyStamp::inspect(cfg, &dst).map_err(|e| format!(
                 "Moved {} to {}. Cannot prepare Undo for {}: {e}",
                 moved.join(", "), dest_dir.display(), dst.display()
             ))?;
-            undo.push((src, stamp));
+            undo.push((src, stamp, id));
         }
         history.insert(key, undo);
     }
@@ -678,7 +681,9 @@ pub fn undo_housekeeping(cfg: &Config, name: &str) -> Result<HousekeepingResult,
     let moves = history.get(&key).ok_or("Nothing to undo for that housekeeping.")?;
     let mut reverse = Vec::new();
     let mut moved = Vec::new();
-    for (original, stamp) in moves.iter().rev() {
+    let mut ids = Vec::new();
+    for (original, stamp, id) in moves.iter().rev() {
+        ids.push(*id);
         stamp.verify(cfg).map_err(|e| format!("Cannot undo {}: {e}", stamp.path.display()))?;
         ensure_inside(cfg, original)?;
         if original.try_exists().map_err(|e| e.to_string())? {
@@ -687,7 +692,7 @@ pub fn undo_housekeeping(cfg: &Config, name: &str) -> Result<HousekeepingResult,
         reverse.push((stamp.path.clone(), original.clone()));
         moved.push(original.file_name().ok_or("Missing filename.")?.to_string_lossy().into_owned());
     }
-    if let Err(error) = managed::move_batch(cfg, &reverse) {
+    if let Err(error) = managed::routed::Files::open(cfg)?.move_items(&reverse, Some(ids), true, || Ok(())) {
         if error.starts_with("Check move state.") { history.remove(&key); }
         return Err(error);
     }

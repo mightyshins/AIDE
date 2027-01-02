@@ -94,6 +94,16 @@ impl Journal {
 
     pub fn app_data() -> Self { Self { root: crate::storage::data_dir() } }
 
+    pub(crate) fn copy_trash(&self, slug: &str, id: Uuid, original: &Path) -> Result<PathBuf, String> {
+        super::plain_filename(slug)?;
+        let name = original.file_name().and_then(|s| s.to_str()).ok_or("Missing copy name.")?;
+        super::plain_filename(name)?;
+        reject_link_components(&self.root)?;
+        let root = self.root.canonicalize().map_err(|e| e.to_string())?;
+        let path = root.join("trash").join(slug).join(format!("{id}-{name}"));
+        checked_target(RootClass::AideData, &root, &path, LinkPolicy::RejectLinks).map(|t| t.path)
+    }
+
     fn open(&self, append: bool) -> Result<Option<(File, PathBuf)>, String> {
         if !self.root.is_absolute() { return Err("Journal requires an absolute AIDE data root.".into()); }
         reject_link_components(&self.root)?;

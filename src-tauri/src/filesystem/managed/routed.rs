@@ -1,5 +1,7 @@
-//! File commands only. Other workflows still use their existing managed primitives.
+//! Journal boundary for file commands and managed project workflows.
 use super::*;
+mod workflows;
+pub(crate) use workflows::Output;
 use crate::filesystem::journal::Journal;
 use crate::operations::{Action, Actor, EntryState, Identity, Plan, Step, Target, UndoReceipt};
 use sha2::{Digest, Sha256};
@@ -49,10 +51,15 @@ impl<'a> Files<'a> {
 
     fn plan(&self, action: Action, source: Target, destination: Target,
             expected: EntryState, reverses: Option<Uuid>, reason: &str) -> Result<Uuid, String> {
+        self.plan_item(action, Some(source), destination, expected, reverses, reason)
+    }
+
+    fn plan_item(&self, action: Action, source: Option<Target>, destination: Target,
+            expected: EntryState, reverses: Option<Uuid>, reason: &str) -> Result<Uuid, String> {
         self.journal.plan(Plan {
             project: self.cfg.project.slug.clone(), artifact: None, revision: None,
             action: if reverses.is_some() { Action::Undo } else { action },
-            source: Some(source), destination, reverses,
+            source, destination, reverses,
             expected: Some(expected),
             actor: Actor { id: None, kind: Some(if reason.ends_with("rollback") { "system" } else { "user" }.into()) }, authority: "file command".into(),
             reason: reason.into(), classification: "recovery".into(),
@@ -60,7 +67,9 @@ impl<'a> Files<'a> {
     }
 
     fn failed(&self, id: Uuid, error: String) -> String {
-        let uncertain = error.starts_with("Check move state.") || error.starts_with("Saved ");
+        let uncertain = error.starts_with("Check move state.") || error.starts_with("Saved ")
+            || error.starts_with("Published ") || error.starts_with("Folder created")
+            || error.contains("Check staging file") || error.contains("Check move state.");
         let step = if uncertain { Step::Uncertain(error.clone()) } else { Step::Failed(error.clone()) };
         match self.journal.append(id, step) {
             Ok(()) if !uncertain => error,
@@ -70,10 +79,13 @@ impl<'a> Files<'a> {
     }
 
     fn finish(&self, path: &Path, undo: UndoReceipt, verify: impl FnOnce() -> Result<Target, String>) -> Result<(), String> {
-        let id = undo.original;
+        self.complete(undo.original, path, Some(undo), verify)
+    }
 
+    fn complete(&self, id: Uuid, path: &Path, undo: Option<UndoReceipt>,
+                verify: impl FnOnce() -> Result<Target, String>) -> Result<(), String> {
         let result = (|| -> Result<(), String> {
-            self.journal.append(id, Step::Committed { path: path.to_path_buf(), undo: Some(undo) })?;
+            self.journal.append(id, Step::Committed { path: path.to_path_buf(), undo })?;
             self.journal.append(id, Step::Verified(verify()?))?;
             self.journal.append(id, Step::Recorded)
         })();
@@ -81,15 +93,34 @@ impl<'a> Files<'a> {
     }
 
     pub fn save(&self, path: &Path, text: &str) -> Result<WriteReceipt, String> {
-        let file = managed(self.cfg, path)?;
+        self.edit_target(managed(self.cfg, path)?, None, text, None, "save file").map(|(r, _)| r)
+    }
+
+    pub fn edit(&self, path: &Path, original: &str, text: &str, undo: Option<Uuid>, reason: &str) -> Result<Uuid, String> {
+        self.edit_target(managed(self.cfg, path)?, Some(original), text, undo, reason).map(|(_, id)| id)
+    }
+
+    fn edit_target(&self, file: CheckedTarget, original: Option<&str>, text: &str,
+                   undo: Option<Uuid>, reason: &str) -> Result<(WriteReceipt, Uuid), String> {
         let before = snapshot(&file)?;
+        if original.is_some_and(|s| workflows::content(s.as_bytes()) != before.state) {
+            return Err("File changed. Refresh before editing.".into());
+        }
         let expected = Target {
             path: file.path.clone(),
             state: EntryState::File(Identity {
                 bytes: text.len() as u64, sha256: Sha256::digest(text.as_bytes()).into(),
             }),
         };
-        let id = self.plan(Action::Edit, before.clone(), before.clone(), expected.state.clone(), None, "save file")?;
+        let source = if let Some(id) = undo {
+            let replay = self.journal.read().map_err(blocked)?;
+            let prior = replay.operations.get(&id).and_then(|s| s.undo.as_ref()).ok_or("Edit Undo expired.")?;
+            let backup = checked_target(file.class, &file.root, &prior.restore_from.path, file.link_policy)?;
+            let source = snapshot(&backup)?;
+            if source.state != expected.state { return Err("Undo backup changed.".into()); }
+            source
+        } else { before.clone() };
+        let id = self.plan(Action::Edit, source, before.clone(), expected.state.clone(), undo, reason)?;
         let receipt = (|| {
             if snapshot(&file)? != before { return Err("File changed before save.".into()); }
             let EntryState::File(identity) = &before.state else { return Err("Missing edit identity.".into()); };
@@ -106,7 +137,7 @@ impl<'a> Files<'a> {
             }
             Ok(actual)
         })?;
-        Ok(receipt)
+        Ok((receipt, id))
     }
 
     fn relocate(&self, src: &CheckedTarget, dst: &CheckedTarget, action: Action,
@@ -156,6 +187,11 @@ impl<'a> Files<'a> {
 
     pub fn batch(&self, moves: &[(PathBuf, PathBuf)], ids: Option<Vec<Uuid>>,
                  prepare_folder: impl FnOnce() -> Result<(), String>) -> Result<Vec<Uuid>, String> {
+        self.move_items(moves, ids, false, prepare_folder)
+    }
+
+    pub fn move_items(&self, moves: &[(PathBuf, PathBuf)], ids: Option<Vec<Uuid>>, housekeeping: bool,
+                      prepare_folder: impl FnOnce() -> Result<(), String>) -> Result<Vec<Uuid>, String> {
         if ids.as_ref().is_some_and(|v| v.len() != moves.len()) {
             return Err("Undo receipt count differs from file count.".into());
         }
@@ -171,7 +207,8 @@ impl<'a> Files<'a> {
         let mut plans = Vec::new();
         for (i, (_, _, before, destination)) in items.iter().enumerate() {
             let original = ids.as_ref().map(|v| v[i]);
-            match self.plan(Action::Move, before.clone(), destination.clone(), before.state.clone(), original, "shared move") {
+            let (action, reason) = if housekeeping { (Action::Housekeeping, "housekeeping") } else { (Action::Move, "shared move") };
+            match self.plan(action, before.clone(), destination.clone(), before.state.clone(), original, reason) {
                 Ok(id) => plans.push(id),
                 Err(mut error) => {
                     self.cancel(&plans, &mut error);
@@ -195,7 +232,7 @@ impl<'a> Files<'a> {
                         message.push_str(" Some Undo receipts have been used. Refresh before continuing.");
                     }
                     for ((old, new, _, _), &id) in items.iter().zip(&plans[..i]).rev() {
-                        match self.relocate(new, old, Action::Undo, Some(id), "shared move rollback") {
+                        match self.relocate(new, old, Action::Undo, Some(id), if housekeeping { "housekeeping rollback" } else { "shared move rollback" }) {
                             Ok(_) => message.push_str(&format!("\nRestored {}.", old.path.display())),
                             Err(e) => {
                                 uncertain = true;
@@ -248,6 +285,104 @@ mod tests {
 
     impl Drop for Fixture {
         fn drop(&mut self) { let _ = fs::remove_dir_all(&self.root); }
+    }
+
+    #[test]
+    fn checklist_undo_requires_the_recorded_backup() {
+        let f = Fixture::new();
+        let path = f.root.join("TODO.md");
+        let files = f.files();
+        files.create(&path, "one", "capture").unwrap();
+        let id = files.edit(&path, "one", "two", None, "task").unwrap();
+        assert!(files.edit(&path, "one", "bad", None, "stale").is_err());
+        let backup = f.root.join("TODO.md.bak");
+        fs::write(&backup, "bad").unwrap();
+        assert!(files.edit(&path, "two", "one", Some(id), "undo").is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"two");
+        fs::write(&backup, "one").unwrap();
+        let undo = files.edit(&path, "two", "one", Some(id), "undo").unwrap();
+        assert_eq!(f.journal().read().unwrap().operations[&undo].plan.reverses, Some(id));
+        assert_eq!(fs::read(path).unwrap(), b"one");
+    }
+
+    #[test]
+    fn copy_recovery_preserves_changed_output_and_links_trash() {
+        let f = Fixture::new();
+        let files = f.files();
+        let a = f.root.join("first.md");
+        let b = f.root.join("second.md");
+        let first = files.copy_bytes(&a, b"abc").unwrap();
+        let second = files.copy_file(&b, &a, File::open(&a).unwrap()).unwrap();
+        fs::write(&b, "xyz").unwrap();
+        assert!(files.trash_copy(&second, false).is_err());
+        let moved = files.trash_copy(&first, true).unwrap();
+        assert!(!a.exists());
+        assert_eq!(fs::read(b).unwrap(), b"xyz");
+        assert_eq!(fs::read(moved.destination).unwrap(), b"abc");
+        let replay = f.journal().read().unwrap();
+        assert!(replay.operations.values().any(|s| s.plan.reason == "handoff rollback"
+            && s.plan.reverses.is_some() && s.phase == Phase::Recorded));
+    }
+
+    #[test]
+    fn settings_rollback_never_removes_nonempty_folder() {
+        let f = Fixture::new();
+        let files = f.files();
+        let dir = f.root.join("tab");
+        let created = files.new_folder(&dir).unwrap();
+        let id = created.1;
+        fs::write(dir.join("keep"), "safe").unwrap();
+        assert!(files.rollback_folder(created).is_err());
+        assert_eq!(fs::read(dir.join("keep")).unwrap(), b"safe");
+        assert!(f.journal().read().unwrap().operations.values().any(|s|
+            s.plan.reverses == Some(id) && s.phase == Phase::Failed));
+    }
+
+    #[test]
+    fn workspace_provisioning_records_starters_and_linked_rename_rollback() {
+        let mut f = Fixture::new();
+        let root = f.root.join("workspace");
+        f.cfg.project.root = root.to_str().unwrap().into();
+        let files = f.files();
+        let scope = files.workspace(&root, true).unwrap();
+        files.layout_folder(&scope, "context/milestones").unwrap();
+        let old = root.join("PROJECT.md");
+        let new = root.join("saved.md");
+        files.starter(&scope, &old, "old").unwrap();
+        files.intro(&scope, "old", "new").unwrap();
+        let id = files.layout_rename(&scope, &old, &new, None).unwrap();
+        let undo = files.layout_rename(&scope, &new, &old, Some(id)).unwrap();
+        assert_eq!(fs::read(old).unwrap(), b"new");
+        let replay = f.journal().read().unwrap();
+        assert_eq!(replay.operations[&undo].plan.reverses, Some(id));
+        assert!(replay.operations.values().all(|s| s.phase == Phase::Recorded));
+    }
+
+    #[test]
+    fn housekeeping_preflights_all_receipts_before_undo() {
+        let f = Fixture::new();
+        let files = f.files();
+        let a = f.root.join("a");
+        let b = f.root.join("b");
+        let dir = f.root.join("archive");
+        let x = dir.join("a");
+        let y = dir.join("b");
+        fs::write(&a, "one").unwrap();
+        fs::write(&b, "two").unwrap();
+        let ids = files.move_items(&[(a.clone(), x.clone()), (b.clone(), y.clone())],
+            None, true, || files.ensure_directory(&dir)).unwrap();
+        let reverse = [(x.clone(), a.clone()), (y.clone(), b.clone())];
+        fs::write(&y, "bad").unwrap();
+        assert!(files.move_items(&reverse, Some(ids.clone()), true, || Ok(())).is_err());
+        assert!(x.exists() && !a.exists());
+        fs::write(&y, "two").unwrap();
+        let undone = files.move_items(&reverse, Some(ids.clone()), true, || Ok(())).unwrap();
+        let replay = f.journal().read().unwrap();
+        for (id, undo) in ids.into_iter().zip(undone) {
+            assert!(matches!(replay.operations[&id].plan.action, Action::Housekeeping));
+            assert_eq!(replay.operations[&undo].plan.reverses, Some(id));
+        }
+        assert!(a.exists() && b.exists());
     }
 
     #[test]

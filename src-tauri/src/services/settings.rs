@@ -326,7 +326,7 @@ fn save_job(
             }
         }
     }
-    managed::save_config(&path, &raw, &updated)
+    managed::routed::Files::open(&cfg)?.save_config(&path, &raw, &updated)
 }
 
 pub(crate) fn add_project_folder(
@@ -388,13 +388,14 @@ pub(crate) fn add_project_folder(
     if crate::filesystem::read_config(&managed::config_root()?, &path)? != raw {
         return Err("Project configuration changed. Try again.".into());
     }
-    let created = if create { Some(managed::new_folder(&cfg, &target)?) } else { None };
-    if let Err(error) = managed::save_config(&path, &raw, &updated) {
+    let files = managed::routed::Files::open(&cfg)?;
+    let created = if create { Some(files.new_folder(&target)?) } else { None };
+    if let Err(error) = files.save_config(&path, &raw, &updated) {
         if let Some(folder) = created {
             if managed::config_root().and_then(|dir| crate::filesystem::read_config(&dir, &path)).ok().as_ref() != Some(&raw) {
                 return Err(format!("{error}. Configuration uncertain. Kept {}.", target.display()));
             }
-            managed::undo_empty_folder(&folder).map_err(|e| {
+            files.rollback_folder(folder).map_err(|e| {
                 format!("{error}. Could not remove {}: {e}", target.display())
             })?;
         }

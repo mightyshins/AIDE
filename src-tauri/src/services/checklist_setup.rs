@@ -1,5 +1,5 @@
 use crate::config::{parse_and_validate, Config};
-use crate::filesystem::{checked_folder, ensure_inside, managed};
+use crate::filesystem::{managed::routed::Files, ensure_inside, managed};
 use crate::services::checklist::parse_items;
 use crate::services::settings::{editable_config, CONFIG_EDIT};
 use crate::storage::find_config;
@@ -134,7 +134,7 @@ pub(crate) fn choose_checklist(
     }
     let root = Path::new(&cfg.project.root);
     if dest == 1 {
-        checked_folder(&cfg, root, "AIDE", true)?;
+        Files::open(&cfg)?.folder(root, "AIDE")?;
     }
     let target = root.join(&destination);
     if crate::filesystem::read_config(&managed::config_root()?, &path)? != raw
@@ -154,13 +154,13 @@ pub(crate) fn choose_checklist(
             text.push_str(nl);
         }
         if files[dest].is_some() {
-            managed::save(&cfg, &target, &text)?;
+            Files::open(&cfg)?.edit(&target, before, &text, None, "merge checklist")?;
         } else {
-            managed::create(&cfg, &target, &text)?;
+            Files::open(&cfg)?.create(&target, &text, "initialize checklist")?;
         }
     }
     if updated != raw {
-        managed::save_config(&path, &raw, &updated)
+        Files::open(&cfg)?.save_config(&path, &raw, &updated)
             .map_err(|e| format!("Checklist saved. Could not switch configuration: {e}"))?;
     }
     Ok(())

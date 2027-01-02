@@ -1,7 +1,7 @@
 use crate::config::Config;
 use crate::filesystem::{
-    checked_folder, ensure_inside, exchange_root, plain_filename, shared_dir, subdir_path, tab_dir,
-    managed::{self, CopyStamp},
+    ensure_inside, exchange_root, plain_filename, shared_dir, subdir_path, tab_dir,
+    managed::{self, routed::{Files, Output}},
 };
 use crate::models::Preview;
 use crate::services::files::preview_path;
@@ -109,7 +109,7 @@ fn destination(dir: &Path, name: &str, cfg: &Config) -> Result<PathBuf, String> 
     Ok(path)
 }
 
-fn source_file(item: &Attachment, cfg: &Config) -> Result<File, String> {
+fn source_file(item: &Attachment, cfg: &Config) -> Result<(PathBuf, File), String> {
     let path = if let Some(id) = item.token {
         let pending = DROPS.lock().map_err(|e| e.to_string())?;
         pending
@@ -131,14 +131,14 @@ fn source_file(item: &Attachment, cfg: &Config) -> Result<File, String> {
         ensure_inside(cfg, &path)?;
         path
     };
-    if item.token.is_some() { return managed::picked_input(&path); }
+    if item.token.is_some() { return managed::picked_input(&path).map(|f| (path, f)); }
     if !fs::symlink_metadata(&path)
         .map_err(|e| e.to_string())?
         .is_file()
     {
         return Err("Drop regular files only. Folders and shortcuts are unsupported.".into());
     }
-    File::open(path).map_err(|e| e.to_string())
+    File::open(&path).map(|f| (path, f)).map_err(|e| e.to_string())
 }
 
 // Only the last successful Files drop is undoable. Keep paths in Rust.
@@ -147,7 +147,7 @@ struct CopyReceipt {
     tab: String,
     subdir: String,
     id: u64,
-    files: Vec<CopyStamp>,
+    files: Vec<Output>,
 }
 static LAST_COPY: Mutex<Option<CopyReceipt>> = Mutex::new(None);
 
@@ -166,19 +166,19 @@ pub(crate) fn undo_tab_copy(slug: String, id: u64) -> Result<(), String> {
     let receipt = last.as_mut().filter(|r| r.slug == slug && r.id == id).ok_or("Copy Undo expired.")?;
     let dir = writable_folder(&cfg, &receipt.tab, &receipt.subdir)?;
     for file in &receipt.files {
-        if file.path.parent() != Some(dir.as_path()) {
+        if file.stamp.path.parent() != Some(dir.as_path()) {
             return Err("Copy destination changed. Undo stopped.".into());
         }
-        file.verify(&cfg).map_err(|e| format!("{}: {e}", file.path.display()))?;
+        file.stamp.verify(&cfg).map_err(|e| format!("{}: {e}", file.stamp.path.display()))?;
     }
     let mut completed: Vec<String> = Vec::new();
     while let Some(file) = receipt.files.last() {
-        let moved = file.trash(&cfg).map_err(|e| {
-            let status = if e.starts_with("Check move state.") { "Check move state. " } else { "" };
+        let moved = Files::open(&cfg)?.trash_copy(file, false).map_err(|e| {
+            let status = if e.starts_with("Check move state.") || e.starts_with("Change committed.") { "Check move state. " } else { "" };
             format!("{status}Undo stopped at {}: {e}. Remaining: {}. Already moved to Trash: {}",
-                file.path.display(), receipt.files.len(), completed.join(", "))
+                file.stamp.path.display(), receipt.files.len(), completed.join(", "))
         })?;
-        completed.push(format!("{} → {}", file.path.display(), moved.destination.display()));
+        completed.push(format!("{} → {}", file.stamp.path.display(), moved.destination.display()));
         receipt.files.pop();
     }
     *last = None;
@@ -200,23 +200,22 @@ pub(crate) async fn copy_to_tab(
     copy_batch(slug, None, attachments, Some((tab, subdir))).await
 }
 
-fn copy_item(cfg: &Config, path: &Path, item: &Attachment) -> Result<CopyStamp, String> {
+fn copy_item(cfg: &Config, path: &Path, item: &Attachment) -> Result<Output, String> {
     if let Some(bytes) = &item.bytes {
-        managed::copy_new(cfg, path, bytes.as_slice(), bytes.len() as u64)
+        Files::open(cfg)?.copy_bytes(path, bytes.as_slice())
     } else {
-        let file = source_file(item, cfg)?;
-        let len = file.metadata().map_err(|e| e.to_string())?.len();
-        managed::copy_new(cfg, path, file, len)
+        let (source, file) = source_file(item, cfg)?;
+        Files::open(cfg)?.copy_file(path, &source, file)
     }
 }
 
-fn recover_outputs(cfg: &Config, created: &[CopyStamp], mut error: String) -> String {
+fn recover_outputs(cfg: &Config, created: &[Output], mut error: String) -> String {
     for file in created.iter().rev() {
-        let status = match file.trash(cfg) {
+        let status = match Files::open(cfg).and_then(|files| files.trash_copy(file, true)) {
             Ok(r) => format!("moved to Trash at {}", r.destination.display()),
             Err(e) => format!("cleanup stopped, check this file: {e}"),
         };
-        error.push_str(&format!("\nCreated {} — {status}", file.path.display()));
+        error.push_str(&format!("\nCreated {} — {status}", file.stamp.path.display()));
     }
     error
 }
@@ -231,7 +230,7 @@ async fn copy_batch(
         let cfg = find_config(&slug)?;
         let dir = match &folder {
             Some((tab, subdir)) => writable_folder(&cfg, tab, subdir)?,
-            None => checked_folder(&cfg, Path::new(&exchange_root(&cfg)), "outgoing", true)?,
+            None => Files::open(&cfg)?.folder(Path::new(&exchange_root(&cfg)), "outgoing")?,
         };
         let mut verified = Vec::new();
         let mut outputs = Vec::new();
@@ -293,7 +292,7 @@ async fn copy_batch(
                         text.push_str(&format!("SEE:[{}]\n", item.name));
                     }
                 }
-                managed::copy_new(&cfg, path, text.as_bytes(), text.len() as u64)
+                Files::open(&cfg).and_then(|files| files.copy_bytes(path, text.as_bytes()))
             } else {
                 Err("Missing brief.".into())
             };
@@ -386,7 +385,7 @@ pub(crate) fn attach_outgoing(
     };
     let result = read_brief().and_then(|current| {
         if current != expected { return Err("Brief changed. Reopen it and try again.".into()); }
-        managed::save(&cfg, &path, &text)
+        Files::open(&cfg)?.edit(&path, &expected, &text, None, "attach to brief")
     });
     if let Err(e) = result {
         if read_brief().as_ref().ok() == Some(&expected) {

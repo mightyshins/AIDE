@@ -1,6 +1,6 @@
 use crate::config::Config;
 use crate::filesystem::{
-    checked_folder, ensure_inside, exchange_root, milestone_dir, managed, SHARED_FOLDERS,
+    checked_folder, ensure_inside, exchange_root, milestone_dir, managed::routed::Files, SHARED_FOLDERS,
 };
 use crate::models::{ProjectInfo, ProjectState};
 use crate::services::checklist::project_state;
@@ -99,6 +99,7 @@ pub(crate) fn project_ignore_rules(slug: String, add: bool) -> Result<Vec<String
     } else {
         String::new()
     };
+    let original = raw.clone();
     for suffix in [".bak", ".tmp"] {
         let sibling = path.with_file_name(format!(".gitignore{suffix}"));
         ensure_inside(&cfg, &sibling)?;
@@ -118,9 +119,9 @@ pub(crate) fn project_ignore_rules(slug: String, add: bool) -> Result<Vec<String
     raw.push_str(&rules.join(newline));
     raw.push_str(newline);
     if existing {
-        managed::save(&cfg, &path, &raw)?;
+        Files::open(&cfg)?.edit(&path, &original, &raw, None, "ignore rules")?;
     } else {
-        managed::create(&cfg, &path, &raw)?;
+        Files::open(&cfg)?.create(&path, &raw, "ignore rules")?;
     }
     Ok(vec![])
 }
@@ -141,7 +142,7 @@ fn setup_layout(cfg: &Config, root: &Path, created: &mut Vec<String>) -> Result<
     let mut prepare = |base: &Path, folder: &str| -> Result<(), String> {
         let path = checked_folder(cfg, base, folder, false)?;
         if !path.try_exists().map_err(|e| e.to_string())? {
-            checked_folder(cfg, base, folder, true)
+            Files::open(cfg)?.folder(base, folder)
                 .map_err(|e| format!("Check {} and its parent folders: {e}", path.display()))?;
             created.push(path.display().to_string());
         }
@@ -194,7 +195,7 @@ fn setup_layout(cfg: &Config, root: &Path, created: &mut Vec<String>) -> Result<
         };
         ensure_inside(cfg, &path)?;
         if !path.try_exists().map_err(|e| e.to_string())? {
-            managed::create(cfg, &path, body).map_err(|e| format!("{}: {e}", path.display()))?;
+            Files::open(cfg)?.create(&path, body, "project starter").map_err(|e| format!("{}: {e}", path.display()))?;
             created.push(path.display().to_string());
         } else if !path.is_file() {
             return Err(format!("Expected a file at {}", path.display()));

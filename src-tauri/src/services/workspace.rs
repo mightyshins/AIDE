@@ -295,21 +295,25 @@ pub(crate) fn finish_workspace(
     } else {
         introduction
     };
-    let (_, validation) = parse_and_validate(&raw)?;
+    let (cfg, validation) = parse_and_validate(&raw)?;
     if !validation.ok {
         return Err(validation.errors.join("\n"));
     }
-    let scope = managed::Provisioning::begin(root, create)
+    let files = managed::routed::Files::open(&cfg)?;
+    let mut ids = Vec::new();
+    let scope = files.workspace(root, create)
         .map_err(|e| format!("Cannot prepare {}. Parent folders may remain. {e}", root.display()))?;
     for (index, (src, dest)) in pending.iter().enumerate() {
-        if let Err(mut error) = scope.rename(src, dest) {
-            for (original, renamed) in pending[..index].iter().rev() {
-                if let Err(e) = scope.rename(renamed, original) {
-                    error.push_str(&format!(" Rollback failed for {}: {e}", renamed.display()));
-                }
+        let mut error = match files.layout_rename(&scope, src, dest, None) {
+            Ok(id) => { ids.push(id); continue; }
+            Err(e) => e,
+        };
+        for ((original, renamed), id) in pending[..index].iter().zip(ids.iter()).rev() {
+            if let Err(e) = files.layout_rename(&scope, renamed, original, Some(*id)) {
+                error.push_str(&format!(" Rollback failed for {}: {e}", renamed.display()));
             }
-            return Err(error);
         }
+        return Err(error);
     }
     let mut completed = pending.iter().map(|(_, dst)| dst.display().to_string()).collect::<Vec<_>>();
     let provision = || -> Result<(), String> {
@@ -318,11 +322,11 @@ pub(crate) fn finish_workspace(
             if *folder == "context/milestones" && plan.milestone_folder != *folder {
                 continue;
             }
-            scope.folder(folder)?;
+            files.layout_folder(&scope, folder)?;
             completed.push(folder.to_string());
         }
         if todo == "AIDE/TODO.md" {
-            scope.folder("AIDE")?;
+            files.layout_folder(&scope, "AIDE")?;
             completed.push("AIDE".into());
         }
         let starters = [
@@ -334,19 +338,19 @@ pub(crate) fn finish_workspace(
         for (entry, body) in starters {
             if !kept(entry) && !(entry == todo && local.is_file() && todo == "AIDE/TODO.md") {
                 let path = root.join(entry);
-                scope.create(&path, &body.replace("TODO.md", todo))?;
+                files.starter(&scope, &path, &body.replace("TODO.md", todo))?;
                 completed.push(entry.to_owned());
             }
         }
         let intro = root.join("PROJECT.md");
         if !kept("PROJECT.md") {
-            scope.create(&intro, &introduction)?;
+            files.starter(&scope, &intro, &introduction)?;
             completed.push("PROJECT.md".into());
         } else if introduction != original && original.replace("\r\n", "\n") != introduction {
-            scope.replace_intro(&original, &introduction)?;
+            files.intro(&scope, &original, &introduction)?;
             completed.push("PROJECT.md (updated with backup)".into());
         }
-        scope.register(&slug, &raw)
+        scope.register(&files, &slug, &raw)
     };
     let result = provision();
     result.map_err(|e| format!(
