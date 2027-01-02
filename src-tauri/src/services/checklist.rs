@@ -493,7 +493,7 @@ pub(crate) fn add_milestone(slug: String, title: String, expected: Option<u32>) 
     }
     let root = Path::new(&cfg.project.root);
     let folder = milestone_dir(root);
-    checked_folder(&cfg, root, folder, false)?;
+    checked_folder(&cfg, root, folder)?;
     let n = match milestone_files(root).last() {
         Some(last) => last.checked_add(1).ok_or("No milestone numbers left.")?,
         None => current_milestone(&cfg, root).unwrap_or(1),

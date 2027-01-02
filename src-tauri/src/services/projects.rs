@@ -140,7 +140,7 @@ pub(crate) fn setup_project_layout(slug: String) -> Result<(), String> {
 
 fn setup_layout(cfg: &Config, root: &Path, created: &mut Vec<String>) -> Result<(), String> {
     let mut prepare = |base: &Path, folder: &str| -> Result<(), String> {
-        let path = checked_folder(cfg, base, folder, false)?;
+        let path = checked_folder(cfg, base, folder)?;
         if !path.try_exists().map_err(|e| e.to_string())? {
             Files::open(cfg)?.folder(base, folder)
                 .map_err(|e| format!("Check {} and its parent folders: {e}", path.display()))?;

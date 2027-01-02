@@ -17,16 +17,17 @@ pub(super) fn require(target: &CheckedTarget, state: LeafState) -> Result<(), St
 }
 
 fn publish(target: CheckedTarget, text: &str, expected: LeafState) -> Result<WriteReceipt, String> {
-    publish_checked(target, text, expected, None)
+    publish_checked(target, text, expected, None, None)
 }
 
 fn publish_checked(target: CheckedTarget, text: &str, expected: LeafState,
-                   identity: Option<&crate::operations::Identity>) -> Result<WriteReceipt, String> {
+                   identity: Option<&crate::operations::Identity>,
+                   reserved: Option<(PathBuf, File)>) -> Result<WriteReceipt, String> {
     if target.leaf != expected {
         return Err(format!("Unexpected file state at {}. Refresh and retry.", target.path.display()));
     }
     require(&target, expected)?;
-    let receipt = write_receipt(&target.path, text, Some(&target), identity)?;
+    let receipt = write_receipt(&target.path, text, Some(&target), identity, reserved)?;
     let verify = || -> Result<(), String> {
         require(&target, LeafState::File)?;
         if std::fs::metadata(&receipt.destination).map_err(|e| e.to_string())?.len() != receipt.bytes {
@@ -64,14 +65,8 @@ fn prepare_store(cfg: &Config, src: &Path, bucket: &str, name: &str) -> Result<C
     let root = data_dir();
     for dir in [root.clone(), root.join(bucket), root.join(bucket).join(&cfg.project.slug)] {
         reject_link_components(&dir)?;
-        match std::fs::create_dir(&dir) {
-            Ok(()) => (),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
-            Err(e) => return Err(format!("Cannot create {}: {e}", dir.display())),
-        }
-        reject_link_components(&dir)?;
         if !dir.is_dir() {
-            return Err(format!("Expected a folder: {}", dir.display()));
+            return Err(format!("Storage folder changed: {}", dir.display()));
         }
     }
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
@@ -84,15 +79,6 @@ fn prepare_store(cfg: &Config, src: &Path, bucket: &str, name: &str) -> Result<C
         }
     }
     Err("No available storage name.".into())
-}
-
-pub(crate) fn new_folder(cfg: &Config, path: &Path) -> Result<CheckedTarget, String> {
-    let target = managed(cfg, path)?;
-    require(&target, LeafState::Missing)?;
-    std::fs::create_dir(&target.path).map_err(|e| format!("Cannot create folder: {e}"))?;
-    require(&target, LeafState::Directory)
-        .map_err(|e| format!("Folder created but verification failed: {e}"))?;
-    Ok(target)
 }
 
 pub(crate) fn undo_empty_folder(target: &CheckedTarget) -> Result<(), String> {

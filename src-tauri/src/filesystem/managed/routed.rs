@@ -79,6 +79,10 @@ impl<'a> Files<'a> {
         }
     }
 
+    fn prepare(&self, id: Uuid, undo: Option<UndoReceipt>) -> Result<(), String> {
+        self.journal.append(id, Step::Prepared { undo }).map_err(blocked)
+    }
+
     fn finish(&self, path: &Path, undo: UndoReceipt, verify: impl FnOnce() -> Result<Target, String>) -> Result<(), String> {
         self.complete(undo.original, path, Some(undo), verify)
     }
@@ -122,16 +126,21 @@ impl<'a> Files<'a> {
             source
         } else { before.clone() };
         let id = self.plan(Action::Edit, source, before.clone(), expected.state.clone(), undo, reason)?;
+        let (backup_path, backup_handle) = reserve_backup(&file.path)
+            .map_err(|e| self.failed(id, e))?;
+        let previous = Target { path: backup_path.clone(), state: before.state.clone() };
+        let undo_receipt = UndoReceipt {
+            original: id, restore_from: previous.clone(), restore_to: expected.clone(),
+        };
+        self.prepare(id, Some(undo_receipt.clone()))?;
         let receipt = (|| {
             if snapshot(&file)? != before { return Err("File changed before save.".into()); }
             let EntryState::File(identity) = &before.state else { return Err("Missing edit identity.".into()); };
-            publish_checked(file.clone(), text, LeafState::File, Some(identity))
+            publish_checked(file.clone(), text, LeafState::File, Some(identity),
+                Some((backup_path.clone(), backup_handle)))
         })().map_err(|e| self.failed(id, e))?;
         let backup = receipt.backup.as_ref().ok_or_else(|| format!("Change committed. Missing backup for {id}."))?;
-        let previous = Target { path: backup.clone(), state: before.state };
-        // For an edit, the backup supplies the previous bytes and the edited file is the destination.
-        let undo = UndoReceipt { original: id, restore_from: previous.clone(), restore_to: expected.clone() };
-        self.finish(&file.path, undo, || {
+        self.finish(&file.path, undo_receipt, || {
             let actual = snapshot(&file)?;
             if actual != expected || snapshot(&checked_target(file.class, &file.root, backup, file.link_policy)?)? != previous {
                 return Err(format!("Saved file or backup differs from expected content. Check {}.", backup.display()));
@@ -150,15 +159,16 @@ impl<'a> Files<'a> {
 
     fn commit_move(&self, src: &CheckedTarget, dst: &CheckedTarget, before: Target,
                    id: Uuid) -> Result<(MoveReceipt, Uuid), String> {
-        let receipt = (|| {
-            if snapshot(src)? != before { return Err("Source changed before move.".into()); }
-            transfer(src, dst)
-        })().map_err(|e| self.failed(id, e))?;
-        let expected = Target { path: dst.path.clone(), state: before.state };
+        let expected = Target { path: dst.path.clone(), state: before.state.clone() };
         let undo = UndoReceipt {
             original: id, restore_from: expected.clone(),
             restore_to: Target { path: src.path.clone(), state: EntryState::Missing },
         };
+        self.prepare(id, Some(undo.clone()))?;
+        let receipt = (|| {
+            if snapshot(src)? != before { return Err("Source changed before move.".into()); }
+            transfer(src, dst)
+        })().map_err(|e| self.failed(id, e))?;
         self.finish(&dst.path, undo, || {
             missing(src)?;
             let actual = snapshot(dst)?;
@@ -174,6 +184,10 @@ impl<'a> Files<'a> {
     }
 
     pub fn store(&self, src: &Path, bucket: &str, name: &str) -> Result<(MoveReceipt, Uuid), String> {
+        if !matches!(bucket, "archive" | "trash") { return Err("Unknown storage bucket.".into()); }
+        plain_filename(&self.cfg.project.slug)?;
+        plain_filename(name)?;
+        self.app_directory(&data_dir().join(bucket).join(&self.cfg.project.slug))?;
         let dst = prepare_store(self.cfg, src, bucket, name)?;
         let action = if bucket == "archive" { Action::Archive } else { Action::Trash };
         self.relocate(&managed(self.cfg, src)?, &dst, action, None, bucket)
@@ -299,6 +313,127 @@ mod tests {
         f.files().recover(id, false).unwrap();
         assert_eq!(fs::read(path).unwrap(), b"before");
         assert!(f.files().recover(id, false).is_err());
+    }
+
+    #[test]
+    fn created_file_has_durable_undo_receipt() {
+        let f = Fixture::new();
+        let path = f.root.join("created.md");
+        let id = f.files().create(&path, "draft", "capture").unwrap();
+        let replay = f.journal().read().unwrap();
+        let receipt = replay.operations[&id].undo.as_ref().unwrap();
+        assert_eq!(receipt.restore_from.path.canonicalize().unwrap(), path.canonicalize().unwrap());
+        assert!(matches!(receipt.restore_from.state, EntryState::File(_)));
+        assert_eq!(receipt.restore_to.state, EntryState::Missing);
+    }
+
+    #[test]
+    fn created_file_undo_reopens_and_moves_to_recovery_trash() {
+        let f = Fixture::new();
+        let path = f.root.join("created.md");
+        let id = f.files().create(&path, "draft", "capture").unwrap();
+        let receipt = f.journal().read().unwrap().operations[&id].undo.clone().unwrap();
+        f.files().recover(id, false).unwrap();
+        assert!(!path.exists());
+        assert_eq!(fs::read(&receipt.restore_to.path).unwrap(), b"draft");
+        assert!(f.files().recover(id, false).is_err());
+    }
+
+    #[test]
+    fn prepared_move_recovers_after_publication_and_rejects_untouched_plan() {
+        let f = Fixture::new();
+        let files = f.files();
+        let source = f.root.join("source.md");
+        let destination = f.root.join("destination.md");
+        fs::write(&source, "same bytes").unwrap();
+        let src = managed(&f.cfg, &source).unwrap();
+        let dst = managed(&f.cfg, &destination).unwrap();
+        let before = snapshot(&src).unwrap();
+        let id = files.plan(Action::Move, before.clone(), missing(&dst).unwrap(),
+            before.state.clone(), None, "move").unwrap();
+        let receipt = UndoReceipt {
+            original: id,
+            restore_from: Target { path: dst.path.clone(), state: before.state.clone() },
+            restore_to: Target { path: src.path.clone(), state: EntryState::Missing },
+        };
+        files.prepare(id, Some(receipt)).unwrap();
+        fs::rename(&src.path, &dst.path).unwrap();
+        files.recover(id, true).unwrap();
+        assert_eq!(f.journal().read().unwrap().operations[&id].phase, Phase::Recorded);
+        assert!(files.recover(id, false).is_ok());
+
+        let next = f.root.join("never.md");
+        let target = managed(&f.cfg, &next).unwrap();
+        let planned = files.plan_item(Action::Create, None, missing(&target).unwrap(),
+            workflows::content(b"unpublished"), None, "capture").unwrap();
+        let trash = files.journal.copy_trash(&f.cfg.project.slug, planned, &target.path).unwrap();
+        files.prepare(planned, Some(UndoReceipt {
+            original: planned,
+            restore_from: Target { path: target.path.clone(), state: workflows::content(b"unpublished") },
+            restore_to: Target { path: trash, state: EntryState::Missing },
+        })).unwrap();
+        files.recover(planned, true).unwrap();
+        assert_eq!(f.journal().read().unwrap().operations[&planned].phase, Phase::Failed);
+        assert!(!next.exists());
+    }
+
+    #[test]
+    fn history_rejects_read_only_tab_after_move() {
+        let mut f = Fixture::new();
+        let source = f.root.join("source.md");
+        let destination = f.root.join("destination.md");
+        fs::write(&source, "content").unwrap();
+        let (_, id) = f.files().move_file(&source, &destination, Action::Move, None).unwrap();
+        f.cfg.tabs.push(crate::config::Tab {
+            name: "Files".into(),
+            path: f.root.to_string_lossy().to_string(),
+            kind: "files".into(),
+            readonly: true,
+            sort: None,
+            watch: false,
+        });
+        assert!(f.files().recover(id, false).is_err());
+        assert_eq!(fs::read(destination).unwrap(), b"content");
+    }
+
+    #[test]
+    fn history_undo_uses_specific_writable_milestones_tab() {
+        let mut f = Fixture::new();
+        let milestones = f.root.join("context").join("milestones");
+        let outbox = f.root.join("outbox");
+        fs::create_dir_all(&milestones).unwrap();
+        fs::create_dir(&outbox).unwrap();
+        let source = milestones.join("M4.md");
+        let destination = outbox.join("M4.md");
+        fs::write(&source, "milestone").unwrap();
+        let (_, id) = f.files().move_file(&source, &destination, Action::Move, None).unwrap();
+        for (name, path, readonly) in [
+            ("Context", "context", true),
+            ("Milestones", "context/milestones", false),
+            ("Archive", "archive", true),
+        ] {
+            f.cfg.tabs.push(crate::config::Tab {
+                name: name.into(), path: path.into(), kind: "markdown".into(), readonly,
+                sort: None, watch: false,
+            });
+        }
+        f.files().recover(id, false).unwrap();
+        assert_eq!(fs::read(source).unwrap(), b"milestone");
+        assert!(!destination.exists());
+    }
+
+    #[test]
+    fn consumed_edit_receipts_still_list_existing_recovery_backups() {
+        let f = Fixture::new();
+        let path = f.root.join("TODO.md");
+        fs::write(&path, "before").unwrap();
+        let original = f.files().edit(&path, "before", "after", None, "task").unwrap();
+        let reverse = f.files().edit(&path, "after", "before", Some(original), "task undo").unwrap();
+        let replay = f.journal().read().unwrap();
+        let future = time::OffsetDateTime::now_utc() + time::Duration::days(31);
+        let view = history::history(&f.cfg, &replay, future);
+        assert!(view.rows.iter().any(|row| row.id == original && row.cleanup.is_some()));
+        assert!(view.rows.iter().any(|row| row.id == reverse && row.cleanup.is_some()));
     }
 
     #[test]
@@ -469,7 +604,7 @@ mod tests {
         let before = Identity::capture(&f.cfg, &path).unwrap();
         let receipt = f.files().save(&path, "new").unwrap();
         let replay = f.journal().read().unwrap();
-        assert_eq!(replay.events.len(), 4);
+        assert_eq!(replay.events.len(), 5);
         let op = &replay.operations[&replay.events[0].id];
         assert_eq!(op.phase, Phase::Recorded);
         assert!(matches!(op.plan.action, Action::Edit));

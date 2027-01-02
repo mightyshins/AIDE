@@ -33,22 +33,30 @@ impl Files<'_> {
 
     pub(in crate::filesystem::managed) fn create_target(&self, file: CheckedTarget, text: &str, reason: &str) -> Result<Uuid, String> {
         let expected = content(text.as_bytes());
-        let id = self.plan_item(Action::Create, None, missing(&file)?, expected, None, reason)?;
+        let id = self.plan_item(Action::Create, None, missing(&file)?, expected.clone(), None, reason)?;
+        let trash = self.journal.copy_trash(&self.cfg.project.slug, id, &file.path)?;
+        let receipt = UndoReceipt {
+            original: id,
+            restore_from: Target { path: file.path.clone(), state: expected },
+            restore_to: Target { path: trash, state: EntryState::Missing },
+        };
+        self.prepare(id, Some(receipt.clone()))?;
         publish(file.clone(), text, LeafState::Missing).map_err(|e| self.failed(id, e))?;
-        self.complete(id, &file.path, None, || snapshot(&file))?;
+        self.finish(&file.path, receipt, || snapshot(&file))?;
         Ok(id)
     }
 
     fn mkdir(&self, dir: &CheckedTarget) -> Result<Uuid, String> {
         let before = missing(dir)?;
         let id = self.plan_item(Action::Provision, None, before.clone(), EntryState::Directory, None, "create folder")?;
-        require(dir, LeafState::Missing).and_then(|_| {
-            std::fs::create_dir(&dir.path).map_err(|e| format!("Cannot create {}: {e}", dir.path.display()))
-        }).map_err(|e| self.failed(id, e))?;
         let receipt = UndoReceipt {
             original: id, restore_from: Target { path: dir.path.clone(), state: EntryState::Directory },
             restore_to: before,
         };
+        self.prepare(id, Some(receipt.clone()))?;
+        require(dir, LeafState::Missing).and_then(|_| {
+            std::fs::create_dir(&dir.path).map_err(|e| format!("Cannot create {}: {e}", dir.path.display()))
+        }).map_err(|e| self.failed(id, e))?;
         self.finish(&dir.path, receipt, || directory(dir))?;
         Ok(id)
     }
@@ -62,6 +70,7 @@ impl Files<'_> {
     pub fn rollback_folder(&self, (dir, original): (CheckedTarget, Uuid)) -> Result<(), String> {
         let target = Target { path: dir.path.clone(), state: EntryState::Missing };
         let id = self.plan(Action::Undo, directory(&dir)?, target, EntryState::Missing, Some(original), "folder rollback")?;
+        self.prepare(id, None)?;
         undo_empty_folder(&dir).map_err(|e| self.failed(id, e))?;
         self.complete(id, &dir.path, None, || missing(&dir))
     }
@@ -81,7 +90,7 @@ impl Files<'_> {
     }
 
     pub fn folder(&self, base: &Path, relative: &str) -> Result<PathBuf, String> {
-        let path = checked_folder(self.cfg, base, relative, false)?;
+        let path = checked_folder(self.cfg, base, relative)?;
         self.ensure_directory(&path)?;
         Ok(path)
     }
@@ -148,14 +157,15 @@ impl Files<'_> {
         let before = inspect(&src)?;
         let reason = if undo.is_some() { "workspace rollback" } else { "workspace rename" };
         let id = self.plan(Action::Rename, before.clone(), missing(&dst)?, before.state.clone(), undo, reason)?;
+        let receipt = UndoReceipt {
+            original: id, restore_from: Target { path: dst.path.clone(), state: before.state.clone() },
+            restore_to: Target { path: src.path.clone(), state: EntryState::Missing },
+        };
+        self.prepare(id, Some(receipt.clone()))?;
         (|| {
             if inspect(&src)? != before { return Err("Workspace source changed.".into()); }
             scope.rename(from, to)
         })().map_err(|e| self.failed(id, e))?;
-        let receipt = UndoReceipt {
-            original: id, restore_from: Target { path: dst.path.clone(), state: before.state },
-            restore_to: Target { path: src.path.clone(), state: EntryState::Missing },
-        };
         self.finish(&dst.path, receipt, || {
             scope.check()?;
             missing(&src)?;
@@ -192,11 +202,12 @@ impl Files<'_> {
         let expected = EntryState::File(identity.clone());
         let id = self.plan_item(Action::Create, source, missing(&file)?, expected.clone(), None, "handoff or tab copy")?;
         let trash = self.journal.copy_trash(&self.cfg.project.slug, id, path).map_err(|e| self.failed(id, e))?;
-        let stamp = copy_new(self.cfg, path, input, &identity).map_err(|e| self.failed(id, e))?;
         let receipt = UndoReceipt {
             original: id, restore_from: Target { path: file.path.clone(), state: expected },
             restore_to: Target { path: trash, state: EntryState::Missing },
         };
+        self.prepare(id, Some(receipt.clone()))?;
+        let stamp = copy_new(self.cfg, path, input, &identity).map_err(|e| self.failed(id, e))?;
         self.finish(&file.path, receipt, || snapshot(&file))?;
         Ok(Output { stamp, id })
     }

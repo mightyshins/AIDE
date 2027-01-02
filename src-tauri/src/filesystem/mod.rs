@@ -295,11 +295,12 @@ fn reserve_backup(path: &Path) -> Result<(PathBuf, File), String> {
 
 /// Create a collision-safe backup, then atomically replace through a unique sibling temp.
 pub(crate) fn write_with_backup(path: &Path, text: &str) -> Result<(), String> {
-    write_receipt(path, text, None, None).map(|_| ())
+    write_receipt(path, text, None, None, None).map(|_| ())
 }
 
 fn write_receipt(path: &Path, text: &str, target: Option<&CheckedTarget>,
-                 expected: Option<&crate::operations::Identity>) -> Result<WriteReceipt, String> {
+                 expected: Option<&crate::operations::Identity>,
+                 reserved: Option<(PathBuf, File)>) -> Result<WriteReceipt, String> {
     reject_link_components(path)?;
     let parent = path.parent().ok_or_else(|| "File has no parent directory.".to_string())?;
     let name = path.file_name().ok_or_else(|| "File has no name.".to_string())?.to_string_lossy().to_string();
@@ -308,7 +309,10 @@ fn write_receipt(path: &Path, text: &str, target: Option<&CheckedTarget>,
             return Err(format!("{} already exists.", path.display()));
         }
         Ok(meta) if meta.is_file() && !meta.file_type().is_symlink() => {
-            let (bak, mut backup_file) = reserve_backup(path)?;
+            let (bak, mut backup_file) = match reserved {
+                Some(pair) => pair,
+                None => reserve_backup(path)?,
+            };
             let backup_result = (|| {
                 let mut source = File::open(path).map_err(|e| format!("Backup source open failed: {e}"))?;
                 std::io::copy(&mut source, &mut backup_file).map_err(|e| format!("Backup failed: {e}"))?;
@@ -394,7 +398,6 @@ pub(crate) fn checked_folder(
     cfg: &Config,
     root: &Path,
     relative: &str,
-    create: bool,
 ) -> Result<PathBuf, String> {
     ensure_inside(cfg, root)?;
     let mut dir = root.to_path_buf();
@@ -408,11 +411,7 @@ pub(crate) fn checked_folder(
             }
             Ok(_) => (),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                if create {
-                    managed::new_folder(cfg, &dir)?;
-                } else {
-                    continue;
-                }
+                continue;
             }
             Err(e) => return Err(e.to_string()),
         }
@@ -431,7 +430,7 @@ pub(crate) fn tab_dir(cfg: &Config, tab: &config::Tab) -> Result<PathBuf, String
         || p == Path::new("context/milestones")
     {
         let root = Path::new(&cfg.project.root);
-        return checked_folder(cfg, root, milestone_dir(root), false);
+        return checked_folder(cfg, root, milestone_dir(root));
     }
     let resolved = if p.is_absolute() {
         p.to_path_buf()
@@ -473,7 +472,7 @@ pub(crate) fn shared_dir(cfg: &Config, folder: &str) -> Result<PathBuf, String> 
     if !SHARED_FOLDERS.contains(&folder) {
         return Err(format!("Unknown shared folder: {folder}"));
     }
-    let dir = checked_folder(cfg, Path::new(&exchange_root(cfg)), folder, false)?;
+    let dir = checked_folder(cfg, Path::new(&exchange_root(cfg)), folder)?;
     Ok(dir)
 }
 

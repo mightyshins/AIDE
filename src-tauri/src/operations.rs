@@ -90,7 +90,7 @@ pub(crate) struct Plan {
     pub reverses: Option<Uuid>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct UndoReceipt {
     pub original: Uuid,
     pub restore_from: Target,
@@ -100,11 +100,13 @@ pub(crate) struct UndoReceipt {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) enum Step {
     Planned(Plan),
+    Prepared { undo: Option<UndoReceipt> },
     Failed(String),
     Uncertain(String),
     Committed { path: PathBuf, undo: Option<UndoReceipt> },
     Verified(Target),
     Recorded,
+    Retirement { total: u64, prior_digest: [u8; 32] },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -115,7 +117,7 @@ pub(crate) struct Event {
 }
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub(crate) enum Phase { Planned, Failed, Uncertain, Committed, Verified, Recorded }
+pub(crate) enum Phase { Planned, Prepared, Failed, Uncertain, Committed, Verified, Recorded }
 
 #[derive(Debug)]
 pub(crate) struct Status {
@@ -151,6 +153,13 @@ impl Replay {
         if !event.utc.ends_with('Z') || event.id.is_nil() {
             return Err("Invalid operation ID or UTC timestamp.".into());
         }
+        if let Step::Retirement { total, .. } = &event.step {
+            if *total == 0 || !self.events.is_empty() {
+                return Err("Invalid retirement checkpoint.".into());
+            }
+            self.events.push(event);
+            return Ok(());
+        }
         if let Step::Planned(plan) = &event.step {
             if self.operations.contains_key(&event.id) || plan.project.trim().is_empty()
                 || plan.destination.path.as_os_str().is_empty()
@@ -174,7 +183,8 @@ impl Replay {
                 let key = original.to_string();
                 if self.operations.values().any(|s| s.phase != Phase::Failed &&
                     ((matches!(s.plan.action, Action::Cleanup) && s.plan.artifact.as_ref() == Some(&key))
-                    || (cleanup.is_some() && s.plan.reverses == Some(original)))) {
+                    || (cleanup.is_some() && s.plan.reverses == Some(original)
+                        && !matches!(s.phase, Phase::Recorded | Phase::Failed)))) {
                     return Err("Recovery receipt already in use.".into());
                 }
             }
@@ -196,11 +206,17 @@ impl Replay {
         } else {
             let current = self.operations.get_mut(&event.id).ok_or("Operation has no plan.")?;
             match (&event.step, current.phase) {
-                (Step::Failed(_), Phase::Planned) => current.phase = Phase::Failed,
-                (Step::Uncertain(_), Phase::Planned) => current.phase = Phase::Uncertain,
-                (Step::Committed { path, undo }, Phase::Planned)
+                (Step::Prepared { undo }, Phase::Planned)
+                    if undo.as_ref().is_none_or(|u| u.original == event.id) => {
+                    current.undo = undo.clone();
+                    current.phase = Phase::Prepared;
+                }
+                (Step::Failed(_), Phase::Planned | Phase::Prepared | Phase::Uncertain) => current.phase = Phase::Failed,
+                (Step::Uncertain(_), Phase::Planned | Phase::Prepared) => current.phase = Phase::Uncertain,
+                (Step::Committed { path, undo }, Phase::Planned | Phase::Prepared | Phase::Uncertain)
                     if path == &current.plan.destination.path
-                        && undo.as_ref().is_none_or(|u| u.original == event.id) => {
+                        && undo.as_ref().is_none_or(|u| u.original == event.id)
+                        && (current.phase == Phase::Planned || current.undo == *undo) => {
                     current.undo = undo.clone();
                     current.phase = Phase::Committed;
                 }

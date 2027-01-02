@@ -249,8 +249,9 @@ pub(crate) fn move_shared(
         let dst = target.join(&entry);
         moves.push((src, dst));
     }
-    let ids = Files::open(&cfg)?.batch(&moves, undo_ids, || {
-        checked_folder(&cfg, Path::new(&exchange_root(&cfg)), &dest, true).map(|_| ())
+    let files = Files::open(&cfg)?;
+    let ids = files.batch(&moves, undo_ids, || {
+        files.folder(Path::new(&exchange_root(&cfg)), &dest).map(|_| ())
     })?;
     list_shared(slug, folder).map(|files| FileChange { files, ids }).map_err(|e| format!("Change committed. Moved {} files to {dest}. Refresh failed: {e}", moves.len()))
 }

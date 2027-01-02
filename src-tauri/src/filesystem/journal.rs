@@ -6,10 +6,12 @@ use sha2::{Digest, Sha256};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::collections::HashSet;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use uuid::Uuid;
 
 const NAME: &str = "operations-v1.jsonl";
+const LOCK: &str = "operations-v1.lock";
 const LIMIT: usize = 1024 * 1024;
 
 fn single_link(file: &File) -> Result<(), String> {
@@ -104,7 +106,7 @@ impl Journal {
         checked_target(RootClass::AideData, &root, &path, LinkPolicy::RejectLinks).map(|t| t.path)
     }
 
-    fn open(&self, append: bool) -> Result<Option<(File, PathBuf)>, String> {
+    fn open(&self, append: bool) -> Result<Option<(File, PathBuf, File)>, String> {
         if !self.root.is_absolute() { return Err("Journal requires an absolute AIDE data root.".into()); }
         reject_link_components(&self.root)?;
         if !append && !self.root.try_exists().map_err(|e| e.to_string())? { return Ok(None); }
@@ -113,6 +115,29 @@ impl Journal {
         } else {
             self.root.canonicalize().map_err(|e| e.to_string())?
         };
+        let gate_path = checked_target(RootClass::AideData, &root, &root.join(LOCK), LinkPolicy::RejectLinks)?;
+        let mut gate_options = OpenOptions::new();
+        gate_options.read(true).write(true);
+        if gate_path.leaf == LeafState::Missing { gate_options.create_new(true); }
+        if gate_path.leaf == LeafState::Directory { return Err("Journal lock path is a directory.".into()); }
+        let gate = match gate_options.open(&gate_path.path) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let checked = checked_target(RootClass::AideData, &root, &root.join(LOCK), LinkPolicy::RejectLinks)?;
+                if checked.leaf != LeafState::File { return Err("Journal lock changed.".into()); }
+                OpenOptions::new().read(true).write(true).open(&checked.path)
+                    .map_err(|error| format!("Cannot open journal lock: {error}"))?
+            }
+            Err(e) => return Err(format!("Cannot open journal lock: {e}")),
+        };
+        single_link(&gate)?;
+        gate.lock().map_err(|e| format!("Cannot lock journal: {e}"))?;
+        let current = checked_target(RootClass::AideData, &root, &root.join(LOCK), LinkPolicy::RejectLinks)?;
+        if current.leaf != LeafState::File ||
+            same_file::Handle::from_file(gate.try_clone().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?
+                != same_file::Handle::from_path(&current.path).map_err(|e| e.to_string())? {
+            return Err("Journal lock changed.".into());
+        }
         let target = checked_target(RootClass::AideData, &root, &root.join(NAME), LinkPolicy::RejectLinks)?;
         let mut options = OpenOptions::new();
         options.read(true).append(append);
@@ -126,7 +151,7 @@ impl Journal {
         // The lock covers replay, transition validation, append and sync across processes.
         file.lock().map_err(|e| format!("Cannot lock journal: {e}"))?;
         self.check_handle(&file, &target.path)?;
-        Ok(Some((file, target.path)))
+        Ok(Some((file, target.path, gate)))
     }
 
     fn check_handle(&self, file: &File, path: &Path) -> Result<(), String> {
@@ -142,7 +167,7 @@ impl Journal {
     }
 
     pub fn read(&self) -> Result<Replay, String> {
-        let Some((mut file, path)) = self.open(false)? else { return Ok(Replay::default()); };
+        let Some((mut file, path, _gate)) = self.open(false)? else { return Ok(Replay::default()); };
         let (replay, _) = scan(&mut file)?;
         self.check_handle(&file, &path)?;
         Ok(replay)
@@ -155,7 +180,7 @@ impl Journal {
     }
 
     pub fn append(&self, id: Uuid, step: Step) -> Result<(), String> {
-        let (mut file, path) = self.open(true)?.ok_or("Journal unavailable.")?;
+        let (mut file, path, _gate) = self.open(true)?.ok_or("Journal unavailable.")?;
         let (mut replay, previous) = scan(&mut file)?;
         if let Some(reason) = &replay.degraded { return Err(reason.clone()); }
         let utc = OffsetDateTime::now_utc().format(&Rfc3339).map_err(|e| e.to_string())?;
@@ -173,6 +198,80 @@ impl Journal {
         File::open(path.parent().ok_or("Missing journal parent.")?).and_then(|dir| dir.sync_all())
             .map_err(|e| format!("Journal directory sync uncertain for {id}: {e}"))?;
         self.check_handle(&file, &path).map_err(|e| format!("Reconcile journal operation {id}: {e}"))
+    }
+
+    /// Compact only an explicitly confirmed, closed set of old recorded operations.
+    /// The checkpoint preserves the previous chain digest and a cumulative count.
+    pub fn retire(&self, project: &str, selected: &[Uuid]) -> Result<usize, String> {
+        self.retire_at(project, selected, OffsetDateTime::now_utc())
+    }
+
+    fn retire_at(&self, project: &str, selected: &[Uuid], now: OffsetDateTime) -> Result<usize, String> {
+        if selected.is_empty() { return Err("Select old operations to retire.".into()); }
+        let ids: HashSet<Uuid> = selected.iter().copied().collect();
+        if ids.len() != selected.len() { return Err("Duplicate retirement selection.".into()); }
+        let (mut file, path, _gate) = self.open(true)?.ok_or("Journal unavailable.")?;
+        let (replay, prior_digest) = scan(&mut file)?;
+        if let Some(reason) = replay.degraded { return Err(reason); }
+        for id in &ids {
+            let status = replay.operations.get(id).ok_or("Unknown operation.")?;
+            if status.plan.project != project || !status.eligible_for_review(now) {
+                return Err("Operation is not eligible for retirement.".into());
+            }
+        }
+        for (id, status) in &replay.operations {
+            let linked = status.plan.reverses.or_else(|| {
+                if matches!(status.plan.action, crate::operations::Action::Cleanup) {
+                    status.plan.artifact.as_ref()?.parse::<Uuid>().ok()
+                } else { None }
+            });
+            if linked.is_some_and(|prior| ids.contains(id) != ids.contains(&prior)) {
+                return Err("Select all linked operations together.".into());
+            }
+        }
+        let previous_total = replay.events.first().and_then(|event| match &event.step {
+            Step::Retirement { total, .. } => Some(*total),
+            _ => None,
+        }).unwrap_or(0);
+        let checkpoint = Event {
+            id: Uuid::new_v4(),
+            utc: now.format(&Rfc3339).map_err(|e| e.to_string())?,
+            step: Step::Retirement {
+                total: previous_total + ids.len() as u64,
+                prior_digest,
+            },
+        };
+        let retained: Vec<Event> = std::iter::once(checkpoint)
+            .chain(replay.events.into_iter().filter(|event|
+                !ids.contains(&event.id) && !matches!(&event.step, Step::Retirement { .. })))
+            .collect();
+        let mut checked = Replay::default();
+        for event in &retained { checked.apply(event.clone())?; }
+        let root = path.parent().ok_or("Missing journal folder.")?;
+        let temporary = root.join(format!("operations-{}.tmp", Uuid::new_v4()));
+        let target = checked_target(RootClass::AideData, root, &temporary, LinkPolicy::RejectLinks)?;
+        let mut staged = OpenOptions::new().read(true).write(true).create_new(true)
+            .open(&target.path).map_err(|e| e.to_string())?;
+        let mut previous = [0; 32];
+        for event in retained {
+            let payload = serde_json::to_string(&event).map_err(|e| e.to_string())?;
+            let hash = digest(&previous, &payload);
+            let line = Line { version: 1, previous, payload, digest: hash };
+            let mut bytes = serde_json::to_vec(&line).map_err(|e| e.to_string())?;
+            bytes.push(b'\n');
+            if bytes.len() > LIMIT { return Err("Retained journal entry is too large.".into()); }
+            staged.write_all(&bytes).map_err(|e| e.to_string())?;
+            previous = hash;
+        }
+        staged.sync_all().map_err(|e| e.to_string())?;
+        let (validated, _) = scan(&mut staged)?;
+        if validated.degraded.is_some() { return Err("Staged journal failed validation.".into()); }
+        self.check_handle(&file, &path)?;
+        drop(staged);
+        drop(file);
+        super::replace_file_atomic(&target.path, &path)
+            .map_err(|e| format!("Retirement did not publish. Check {}: {e}", target.path.display()))?;
+        Ok(ids.len())
     }
 }
 
@@ -203,6 +302,64 @@ mod tests {
     }
     impl Drop for Fixture {
         fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0.root); }
+    }
+
+    #[test]
+    fn retirement_keeps_checkpoint_and_live_operations() {
+        let fixture = Fixture::new();
+        let journal = &fixture.0;
+        let first = fixture.plan();
+        let first_id = journal.plan(first.clone()).unwrap();
+        let result = Target {
+            path: first.destination.path.clone(),
+            state: EntryState::File(Identity { bytes: 3, sha256: Sha256::digest(b"abc").into() }),
+        };
+        journal.append(first_id, Step::Committed {
+            path: result.path.clone(), undo: Some(UndoReceipt {
+                original: first_id, restore_from: result.clone(), restore_to: first.destination.clone(),
+            }),
+        }).unwrap();
+        journal.append(first_id, Step::Verified(result.clone())).unwrap();
+        journal.append(first_id, Step::Recorded).unwrap();
+        let second_id = journal.plan(Plan {
+            destination: Target { path: journal.root.join("other.md"), state: EntryState::Missing },
+            ..fixture.plan()
+        }).unwrap();
+        let before = journal.read().unwrap();
+        let old_digest = scan(&mut OpenOptions::new().read(true).open(journal.root.join(NAME)).unwrap()).unwrap().1;
+        let future = before.operations[&first_id].updated + time::Duration::days(31);
+        assert_eq!(journal.retire_at("sample", &[first_id], future).unwrap(), 1);
+        let after = journal.read().unwrap();
+        assert!(!after.operations.contains_key(&first_id));
+        assert_eq!(after.operations[&second_id].phase, Phase::Planned);
+        assert!(matches!(&after.events[0].step, Step::Retirement { total: 1, prior_digest }
+            if *prior_digest == old_digest));
+        assert_eq!(after.events.len(), 2);
+    }
+
+    #[test]
+    fn retirement_refuses_to_separate_linked_undo() {
+        let fixture = Fixture::new();
+        let journal = &fixture.0;
+        let first = fixture.plan();
+        let first_id = journal.plan(first.clone()).unwrap();
+        let result = Target {
+            path: first.destination.path.clone(),
+            state: EntryState::File(Identity { bytes: 3, sha256: Sha256::digest(b"abc").into() }),
+        };
+        journal.append(first_id, Step::Committed {
+            path: result.path.clone(), undo: Some(UndoReceipt {
+                original: first_id, restore_from: result.clone(), restore_to: first.destination.clone(),
+            }),
+        }).unwrap();
+        journal.append(first_id, Step::Verified(result.clone())).unwrap();
+        journal.append(first_id, Step::Recorded).unwrap();
+        let undo_id = journal.plan(Plan {
+            action: Action::Undo, source: Some(result), reverses: Some(first_id), ..first
+        }).unwrap();
+        let future = journal.read().unwrap().operations[&first_id].updated + time::Duration::days(31);
+        assert!(journal.retire_at("sample", &[first_id], future).is_err());
+        assert!(journal.read().unwrap().operations.contains_key(&undo_id));
     }
 
     #[test]
