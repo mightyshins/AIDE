@@ -1,6 +1,7 @@
 //! Journal boundary for file commands and managed project workflows.
 use super::*;
 mod workflows;
+pub(crate) mod history;
 pub(crate) use workflows::Output;
 use crate::filesystem::journal::Journal;
 use crate::operations::{Action, Actor, EntryState, Identity, Plan, Step, Target, UndoReceipt};
@@ -285,6 +286,80 @@ mod tests {
 
     impl Drop for Fixture {
         fn drop(&mut self) { let _ = fs::remove_dir_all(&self.root); }
+    }
+
+    #[test]
+    fn history_reopens_edit_and_consumes_receipt_once() {
+        let f = Fixture::new();
+        let path = f.root.join("note.md");
+        fs::write(&path, "before").unwrap();
+        let id = f.files().edit(&path, "before", "after", None, "task").unwrap();
+        let replay = f.journal().read().unwrap();
+        assert!(history::history(&f.cfg, &replay, time::OffsetDateTime::now_utc()).rows[0].undo);
+        f.files().recover(id, false).unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"before");
+        assert!(f.files().recover(id, false).is_err());
+    }
+
+    #[test]
+    fn review_boundary_requires_confirmation_and_rechecks_content() {
+        let f = Fixture::new();
+        let path = f.root.join("draft.md");
+        fs::write(&path, "old").unwrap();
+        let id = f.files().edit(&path, "old", "new", None, "edit").unwrap();
+        let mut replay = f.journal().read().unwrap();
+        let threshold = replay.operations[&id].updated + time::Duration::days(30);
+        let early = threshold - time::Duration::seconds(1);
+        assert!(history::history(&f.cfg, &replay, early).rows[0].cleanup.is_none());
+        let label = history::history(&f.cfg, &replay, threshold).rows[0].cleanup.clone().unwrap();
+        let items = [(id, label.clone())];
+        assert!(f.files().cleanup(&items, early).is_err());
+        assert!(f.files().cleanup(&[], threshold).is_err());
+        assert!(f.files().cleanup(&[(id, "other".into())], threshold).is_err());
+        fs::write(&label, "bad").unwrap();
+        assert!(f.files().cleanup(&items, threshold).is_err());
+        assert_eq!(fs::read(&label).unwrap(), b"bad");
+        fs::write(&label, "old").unwrap();
+        // The durable append checks real UTC independently of a simulated review date.
+        assert!(f.files().cleanup(&items, threshold).is_err());
+        assert_eq!(fs::read(&label).unwrap(), b"old");
+        assert_eq!(fs::read(path).unwrap(), b"new");
+        replay.operations.get_mut(&id).unwrap().updated = time::OffsetDateTime::now_utc() - time::Duration::days(31);
+        let mut plan = replay.operations[&id].plan.clone();
+        let backup = replay.operations[&id].undo.as_ref().unwrap().restore_from.clone();
+        plan.action = Action::Cleanup;
+        plan.artifact = Some(id.to_string());
+        plan.source = Some(backup.clone());
+        plan.destination = backup;
+        plan.expected = Some(EntryState::Missing);
+        plan.reason = "remove recovery file".into();
+        let cleanup = Uuid::new_v4();
+        let mut event = replay.events[0].clone();
+        event.id = cleanup;
+        event.step = Step::Planned(plan);
+        replay.apply(event).unwrap();
+        assert!(history::history(&f.cfg, &replay, threshold).rows.iter().all(|row| !row.undo));
+    }
+
+    #[test]
+    fn reconciliation_requires_matching_content_and_preserves_degraded_prefix() {
+        let f = Fixture::new();
+        let files = f.files();
+        let path = f.root.join("capture.md");
+        let dst = managed(&f.cfg, &path).unwrap();
+        let id = files.plan_item(Action::Create, None, missing(&dst).unwrap(),
+            workflows::content(b"yes"), None, "capture").unwrap();
+        fs::write(&path, "bad").unwrap();
+        files.journal.append(id, Step::Committed { path: dst.path.clone(), undo: None }).unwrap();
+        assert!(files.recover(id, true).is_err());
+        fs::write(&path, "yes").unwrap();
+        files.recover(id, true).unwrap();
+        let mut replay = f.journal().read().unwrap();
+        assert_eq!(replay.operations[&id].phase, Phase::Recorded);
+        replay.degraded = Some("damaged tail".into());
+        let view = history::history(&f.cfg, &replay, time::OffsetDateTime::now_utc());
+        assert_eq!(view.rows.len(), 1);
+        assert!(!view.rows[0].undo && !view.rows[0].reconcile && view.rows[0].cleanup.is_none());
     }
 
     #[test]

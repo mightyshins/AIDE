@@ -157,6 +157,27 @@ impl Replay {
                 || matches!(plan.action, Action::Undo) != plan.reverses.is_some() {
                 return Err("Duplicate or incomplete operation plan.".into());
             }
+            // Reserve each receipt under the journal append lock, including across app instances.
+            let cleanup = if matches!(plan.action, Action::Cleanup) && plan.reason == "remove recovery file" {
+                let original = plan.artifact.as_deref().ok_or("Missing cleanup receipt.")?
+                    .parse::<Uuid>().map_err(|e| e.to_string())?;
+                let prior = self.operations.get(&original).ok_or("Missing original operation.")?;
+                let receipt = prior.undo.as_ref().ok_or("Missing recovery file.")?;
+                if !prior.eligible_for_review(at) || prior.plan.project != plan.project
+                    || plan.source.as_ref() != Some(&receipt.restore_from)
+                    || plan.destination != receipt.restore_from || plan.expected != Some(EntryState::Missing) {
+                    return Err("Cleanup does not match an eligible recovery receipt.".into());
+                }
+                Some(original)
+            } else { None };
+            if let Some(original) = cleanup.or(plan.reverses) {
+                let key = original.to_string();
+                if self.operations.values().any(|s| s.phase != Phase::Failed &&
+                    ((matches!(s.plan.action, Action::Cleanup) && s.plan.artifact.as_ref() == Some(&key))
+                    || (cleanup.is_some() && s.plan.reverses == Some(original)))) {
+                    return Err("Recovery receipt already in use.".into());
+                }
+            }
             if let Some(original) = plan.reverses {
                 if self.operations.values().any(|s| s.plan.reverses == Some(original) && s.phase != Phase::Failed) {
                     return Err("Undo already attempted. Check operation history.".into());
