@@ -179,7 +179,8 @@ pub(super) fn history(cfg: &Config, replay: &Replay, now: OffsetDateTime) -> His
                 _ => op.plan.destination.path.display().to_string(),
             },
             phase: phase.into(), detail,
-            undo: ready && reversible(op) && housekeeping_undo_allowed(cfg, op)
+            undo: ready && matches!(op.plan.action, Action::Deploy) && op.phase == Phase::Recorded && op.undo.is_some()
+                || ready && reversible(op) && housekeeping_undo_allowed(cfg, op)
                 && writable(cfg, &op.plan.destination.path) && op.undo.as_ref().is_some_and(|u| {
                 inspect(cfg, &u.restore_from).is_ok() && (matches!(op.plan.action, Action::Create)
                     || inspect(cfg, &u.restore_to).is_ok())
@@ -297,6 +298,9 @@ impl Files<'_> {
         if op.plan.project != self.cfg.project.slug || !available(&replay, id) {
             return Err("Receipt expired or project changed.".into());
         }
+        if op.plan.classification == "remote recovery" {
+            return crate::services::deploy_plan::recover(self, self.cfg, id, op, reconcile);
+        }
         if reconcile {
             if !matches!(op.phase, Phase::Prepared | Phase::Uncertain | Phase::Committed | Phase::Verified) {
                 return Err("Review the current operation state.".into());
@@ -313,7 +317,7 @@ impl Files<'_> {
                     let original = op.plan.source.as_ref().unwrap_or(&op.plan.destination);
                     if inspect(self.cfg, original).is_ok()
                         && inspect(self.cfg, &op.plan.destination).is_ok() {
-                        self.journal.append(id, Step::Failed("No publication observed.".into()))?;
+                        self.record_step(id, Step::Failed("No publication observed.".into()))?;
                         return Ok(());
                     }
                     return Err("Result differs from the plan. Inspect both locations.".into());
@@ -324,7 +328,7 @@ impl Files<'_> {
                 } else if !matches!(op.plan.action, Action::Cleanup | Action::Undo) {
                     return Err("Prepared operation has no recovery receipt.".into());
                 }
-                self.journal.append(id, Step::Committed {
+                self.record_step(id, Step::Committed {
                     path: op.plan.destination.path.clone(),
                     undo: op.undo.clone(),
                 })?;
@@ -346,8 +350,8 @@ impl Files<'_> {
             if op.phase == Phase::Verified && op.verified.as_ref() != Some(&result) {
                 return Err("Previously verified result changed.".into());
             }
-            if op.phase != Phase::Verified { self.journal.append(id, Step::Verified(result))?; }
-            return self.journal.append(id, Step::Recorded);
+            if op.phase != Phase::Verified { self.record_step(id, Step::Verified(result))?; }
+            return self.record_step(id, Step::Recorded);
         }
         if !reversible(op) { return Err("Undo unavailable.".into()); }
         let u = op.undo.as_ref().ok_or("Missing receipt.")?;
@@ -400,7 +404,7 @@ impl Files<'_> {
         }
         for (index, (original, file, before)) in targets.into_iter().enumerate() {
             let result = (|| -> Result<(), String> {
-                let id = self.journal.plan(Plan {
+                let id = self.record_plan(Plan {
                     project: self.cfg.project.slug.clone(), artifact: Some(original.to_string()), revision: None,
                     action: Action::Cleanup, source: Some(before.clone()), destination: before.clone(),
                     expected: Some(EntryState::Missing), reverses: None, actor: Actor::default(),

@@ -240,9 +240,14 @@ export function bindActions() {
   app.querySelectorAll<HTMLButtonElement>("[data-deploy-run]").forEach((b) => b.onclick = async () => {
     const name = b.dataset.deployRun!;
     if(busyJob(name) || !deployReady(ui.dryRunDone,name))return;
-    if (!(await ask(`Deploy ${name}?`, `${ui.current.name}\nOnly newer files from the dry-run plan will be sent.`, "Deploy", true))) return;
+    const project = ui.current;
+    const preview = ui.jobs.find(j => j.label === name + " (dry-run)" && j.status === "done");
+    if (!preview || preview.slug !== project.slug) return;
+    if (!(await ask(`Deploy ${name}?`, `${ui.current.name}\n${preview.started_label} · ${preview.detail}\nOnly newer files from this preview will be sent.`, "Deploy", true))) return;
+    if (project !== ui.current || busyJob(name) ||
+        ui.jobs.find(j => j.label === name + " (dry-run)" || j.label === name)?.id !== preview.id) return;
     ui.dryRunDone[name] = false;
-    startJob("deploy_run", name);
+    startJob("deploy_run", name, undefined, preview.id);
   });
   app.querySelectorAll<HTMLButtonElement>("[data-hk-run]").forEach((b) => b.onclick = async () => {
     const name = b.dataset.hkRun!, slug = ui.current.slug;

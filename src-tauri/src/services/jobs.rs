@@ -1,29 +1,25 @@
 //! M5: actions (argv-only jobs with human log names), deploy
-//! (dry-run-first, newer-only, scp via system ssh key), housekeeping
+//! (dry-run-first, newer-only, verified SSH staging), housekeeping
 //! move_glob with undo, and notifications (watched tabs + job finish,
 //! seed-on-first-run). No shell anywhere; no credential handling —
-//! ssh/scp use the key path from config with BatchMode, so a missing
+//! ssh use the key path from config with BatchMode, so a missing
 //! key/alias fails fast in the log instead of prompting.
 
-use crate::config::{is_shell_program, parse_deploy_target, Config};
+use crate::config::{is_shell_program, Config};
 use crate::filesystem::{ensure_inside, managed, plain_filename};
 use crate::models::{HousekeepingResult, JobInfo};
 use crate::notifications::push_notification;
-use crate::services::job_metadata::{epoch_secs, utc_label, COUNTER};
+use crate::services::job_metadata::{epoch_secs, utc_label};
 use crate::storage::data_dir;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::Ordering;
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
 static JOBS: Mutex<Vec<JobInfo>> = Mutex::new(Vec::new());
-fn plans() -> &'static Mutex<HashMap<String, Vec<String>>> {
-    static P: OnceLock<Mutex<HashMap<String, Vec<String>>>> = OnceLock::new();
-    P.get_or_init(|| Mutex::new(HashMap::new()))
-}
+use super::deploy_plan;
 fn undo_moves() -> &'static Mutex<HashMap<String, Vec<(PathBuf, managed::CopyStamp, uuid::Uuid)>>> {
     static U: OnceLock<Mutex<HashMap<String, Vec<(PathBuf, managed::CopyStamp, uuid::Uuid)>>>> = OnceLock::new();
     U.get_or_init(|| Mutex::new(HashMap::new()))
@@ -122,11 +118,18 @@ pub fn job_log(slug: &str, log_name: &str) -> Result<String, String> {
 }
 
 fn spawn_job<F>(
+    slug: &str, label: &str, stamp: Option<String>, notify_done: bool, work: F,
+) -> Result<JobInfo, String>
+where F: FnOnce(&Path) -> (bool, String) + Send + 'static {
+    admit_job(slug, label, stamp, notify_done, |_| Ok(work))
+}
+
+fn admit_job<F>(
     slug: &str,
     label: &str,
     stamp: Option<String>,
     notify_done: bool,
-    work: F,
+    admit: impl FnOnce(&str) -> Result<F, String>,
 ) -> Result<JobInfo, String>
 where
     F: FnOnce(&Path) -> (bool, String) + Send + 'static,
@@ -141,12 +144,14 @@ where
         return Err(format!("{label} is already running."));
     }
     let (path, log_name) = log_path(slug, label, &stamp)?;
+    let admitted_id = uuid::Uuid::new_v4().to_string();
+    let work = admit(&admitted_id)?;
     append_log(
         &path,
         &format!("{label} · started {}", utc_label(epoch_secs())),
     );
     let job = JobInfo {
-        id: format!("j{}", COUNTER.fetch_add(1, Ordering::Relaxed)),
+        id: admitted_id,
         slug: slug.into(),
         label: label.into(),
         status: "running".into(),
@@ -294,9 +299,9 @@ pub fn run_action(cfg: &Config, name: &str, stamp: Option<String>) -> Result<Job
     })
 }
 
-// --- Deploy: dry-run plan (ssh find listing) -> confirm -> scp newer ---
+// --- Deploy: typed SSH preview -> confirm -> verified publication ---
 
-fn ssh_opts(key: &Option<String>) -> Vec<String> {
+pub(super) fn ssh_opts(key: &Option<String>) -> Vec<String> {
     let mut v = vec![
         "-o".into(),
         "BatchMode=yes".into(),
@@ -312,21 +317,6 @@ fn ssh_opts(key: &Option<String>) -> Vec<String> {
         v.push("IdentitiesOnly=yes".into());
     }
     v
-}
-
-fn capture(argv: &[String]) -> (bool, String, String) {
-    match Command::new(&argv[0]).args(&argv[1..]).output() {
-        Ok(o) => (
-            o.status.success(),
-            String::from_utf8_lossy(&o.stdout).to_string(),
-            String::from_utf8_lossy(&o.stderr).to_string(),
-        ),
-        Err(e) => (
-            false,
-            String::new(),
-            format!("spawn failed ({}): {e}", argv[0]),
-        ),
-    }
 }
 
 /// Simple * / ? glob match (deploy excludes, housekeeping pattern).
@@ -345,16 +335,18 @@ pub fn glob_match(pattern: &str, name: &str) -> bool {
     go(&p, &n)
 }
 
-fn walk_source(dir: &Path, exclude: &[String]) -> Result<Vec<(String, PathBuf, f64)>, String> {
+fn walk_source(dir: &Path, exclude: &[String]) -> Result<Vec<(String, PathBuf)>, String> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
+        crate::filesystem::reject_link_components(&d)?;
         let rd = std::fs::read_dir(&d).map_err(|e| format!("Cannot list {}: {e}", d.display()))?;
-        for e in rd.flatten() {
+        for item in rd {
+            let e = item.map_err(|e| e.to_string())?;
             let path = e.path();
             let ft = match e.file_type() {
                 Ok(f) => f,
-                Err(_) => continue,
+                Err(e) => return Err(e.to_string()),
             };
             if ft.is_symlink() {
                 continue;
@@ -362,7 +354,7 @@ fn walk_source(dir: &Path, exclude: &[String]) -> Result<Vec<(String, PathBuf, f
             let rel = path
                 .strip_prefix(dir)
                 .unwrap_or(&path)
-                .to_string_lossy()
+                .to_str().ok_or("Invalid source filename")?
                 .replace('\\', "/");
             if rel.split('/').any(|c| c == ".git") {
                 continue;
@@ -381,14 +373,7 @@ fn walk_source(dir: &Path, exclude: &[String]) -> Result<Vec<(String, PathBuf, f
             {
                 continue;
             }
-            let mtime = e
-                .metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_secs_f64())
-                .unwrap_or(0.0);
-            out.push((rel, path, mtime));
+            out.push((rel, path));
             if out.len() > 10000 {
                 return Err("Source over 10,000 files — refusing.".into());
             }
@@ -398,7 +383,7 @@ fn walk_source(dir: &Path, exclude: &[String]) -> Result<Vec<(String, PathBuf, f
     Ok(out)
 }
 
-fn deploy_source(cfg: &Config, source: &str) -> Result<PathBuf, String> {
+pub(super) fn deploy_source(cfg: &Config, source: &str) -> Result<PathBuf, String> {
     let p = Path::new(source);
     let resolved = if p.is_absolute() {
         p.to_path_buf()
@@ -413,159 +398,48 @@ fn deploy_source(cfg: &Config, source: &str) -> Result<PathBuf, String> {
 }
 
 pub fn deploy_dry_run(cfg: &Config, name: &str, stamp: Option<String>) -> Result<JobInfo, String> {
-    let deploy = cfg
-        .deploy
-        .iter()
-        .find(|d| d.name == name)
-        .ok_or_else(|| format!("No deploy named {name}"))?
-        .clone();
-    let (host, remote) = parse_deploy_target(&deploy.target)?;
-    let source = deploy_source(cfg, &deploy.source)?;
-    let key = format!("{}|{name}", cfg.project.slug);
-    if let Ok(mut p) = plans().lock() {
-        p.remove(&key);
-    }
-    spawn_job(
-        &cfg.project.slug,
-        &format!("{name} (dry-run)"),
-        stamp,
-        true,
-        move |log| {
-            let local = match walk_source(&source, &deploy.exclude) {
-                Ok(v) => v,
-                Err(e) => return (false, e),
-            };
-            append_log(
-                log,
-                &format!(
-                    "source {} · {} local files (excludes {:?})",
-                    source.display(),
-                    local.len(),
-                    deploy.exclude
-                ),
-            );
-            let mut argv = vec!["ssh".to_string()];
-            argv.extend(ssh_opts(&deploy.ssh_key));
-            argv.push(host.clone());
-            argv.push(format!(
-                "find '{remote}' -type f -printf '%P\\t%T@\\t%s\\n'"
-            ));
-            append_log(log, &format!("$ ssh {host} find {remote} …"));
-            let (ok, stdout, stderr) = capture(&argv);
-            let mut remote_files: HashMap<String, f64> = HashMap::new();
-            if ok {
-                for line in stdout.lines() {
-                    let parts: Vec<&str> = line.split('\t').collect();
-                    if parts.len() >= 2 {
-                        if let Ok(m) = parts[1].parse::<f64>() {
-                            remote_files.insert(parts[0].to_string(), m);
-                        }
+    let (binding, remote) = deploy_plan::resolve(cfg, name)?;
+    let key = (cfg.project.slug.clone(), name.to_owned());
+    let config = cfg.clone();
+    admit_job(&cfg.project.slug, &format!("{name} (dry-run)"), stamp, true, move |id| {
+        let id = id.to_owned();
+        deploy_plan::invalidate(&key)?;
+        Ok(move |log: &Path| {
+            let result = walk_source(&binding.root, &binding.exclude)
+                .and_then(|local| deploy_plan::preview(&config, &remote, local))
+                .and_then(|entries| {
+                    for entry in &entries {
+                        append_log(log, &format!("  newer: {}", entry.rel));
                     }
-                }
-            } else if stderr.contains("No such file") {
-                append_log(log, "remote dir does not exist yet — everything is new.");
-            } else {
-                append_log(log, &format!("ssh failed: {}", stderr.trim()));
-                return (
-                    false,
-                    "ssh listing failed — check alias/key in config".into(),
-                );
+                    let count = entries.len();
+                    deploy_plan::publish(key, id, binding, entries)?;
+                    Ok(format!("{count} files newer"))
+                });
+            match result {
+                Ok(detail) => (true, detail),
+                Err(e) => (false, e),
             }
-            append_log(log, &format!("remote {} files", remote_files.len()));
-            let mut plan: Vec<String> = Vec::new();
-            for (rel, _path, mtime) in &local {
-                let newer = match remote_files.get(rel) {
-                    None => true,
-                    Some(r) => *mtime > r + 1.0,
-                };
-                if newer {
-                    plan.push(rel.clone());
-                }
-            }
-            for rel in &plan {
-                append_log(log, &format!("  newer: {rel}"));
-            }
-            append_log(
-                log,
-                &format!(
-                    "plan: {} of {} files newer — nothing sent (dry-run)",
-                    plan.len(),
-                    local.len()
-                ),
-            );
-            if let Ok(mut p) = plans().lock() {
-                p.insert(key.clone(), plan.clone());
-            }
-            (true, format!("{} files newer", plan.len()))
-        },
-    )
+        })
+    })
 }
 
-pub fn deploy_run(cfg: &Config, name: &str, stamp: Option<String>) -> Result<JobInfo, String> {
-    let deploy = cfg
-        .deploy
-        .iter()
-        .find(|d| d.name == name)
-        .ok_or_else(|| format!("No deploy named {name}"))?
-        .clone();
-    let (host, remote) = parse_deploy_target(&deploy.target)?;
-    let source = deploy_source(cfg, &deploy.source)?;
-    let key = format!("{}|{name}", cfg.project.slug);
-    let plan = plans()
-        .lock()
-        .ok()
-        .and_then(|mut p| p.remove(&key))
-        .ok_or("No dry-run plan — run Dry-run first, then Deploy.")?;
-    spawn_job(&cfg.project.slug, name, stamp, true, move |log| {
-        if plan.is_empty() {
-            append_log(log, "plan empty — remote already up to date.");
-            return (true, "0 files sent (up to date)".into());
-        }
-        // Create remote dirs first (single-quoted, ' escaped).
-        let mut dirs: Vec<String> = vec![remote.clone()];
-        for rel in &plan {
-            if let Some((dir, _)) = rel.rsplit_once('/') {
-                let d = format!("{remote}/{dir}");
-                if !dirs.contains(&d) {
-                    dirs.push(d);
-                }
-            }
-        }
-        let quoted: Vec<String> = dirs
-            .iter()
-            .map(|d| format!("'{}'", d.replace('\'', "'\\''")))
-            .collect();
-        let mut argv = vec!["ssh".to_string()];
-        argv.extend(ssh_opts(&deploy.ssh_key));
-        argv.push(host.clone());
-        argv.push(format!("mkdir -p {}", quoted.join(" ")));
-        let (ok, _o, stderr) = capture(&argv);
-        if !ok {
-            append_log(log, &format!("remote mkdir failed: {}", stderr.trim()));
-            return (false, "remote mkdir failed".into());
-        }
-        let (mut sent, mut failed) = (0usize, 0usize);
-        for rel in &plan {
-            if rel.contains(['\'', '\n']) {
-                append_log(log, &format!("skip (unsafe name): {rel}"));
-                failed += 1;
-                continue;
-            }
-            let local = source.join(rel.replace('/', "\\"));
-            let mut argv = vec!["scp".to_string(), "-p".into()];
-            argv.extend(ssh_opts(&deploy.ssh_key));
-            argv.push(local.display().to_string());
-            argv.push(format!("{host}:{remote}/{rel}"));
-            let (ok, _o, stderr) = capture(&argv);
-            if ok {
+pub fn deploy_run(cfg: &Config, name: &str, dry_run_id: String, stamp: Option<String>) -> Result<JobInfo, String> {
+    let (binding, remote) = deploy_plan::resolve(cfg, name)?;
+    let key = (cfg.project.slug.clone(), name.to_owned());
+    let config = cfg.clone();
+    admit_job(&cfg.project.slug, name, stamp, true, move |_| {
+        let entries = deploy_plan::take(&key, binding, &dry_run_id)?;
+        Ok(move |log: &Path| {
+            let mut sent = 0;
+            let result = deploy_plan::execute(&config, &remote, entries, &dry_run_id, |rel, id| {
                 sent += 1;
-                append_log(log, &format!("sent {rel}"));
-            } else {
-                failed += 1;
-                append_log(log, &format!("FAILED {rel}: {}", stderr.trim()));
+                append_log(log, &format!("Verified {rel} · recovery {id}"));
+            });
+            match result {
+                Ok(()) => (true, format!("{sent} verified")),
+                Err(e) => (false, format!("{sent} verified before stopping. {e}")),
             }
-        }
-        (failed == 0, format!("{sent} sent, {failed} failed"))
+        })
     })
 }
 

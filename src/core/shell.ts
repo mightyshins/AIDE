@@ -19,6 +19,7 @@ import { projectKey, readLocal, writeLocal } from "../lib/resume";
 import { bindDocuments, taskTitle } from "../services/documents";
 import { preference } from "../services/preferences";
 import { openHistory } from "../features/history";
+import { openProvenance } from "../features/provenance";
 
 function panelHtml(): string {
   switch (ui.tab) {
@@ -80,6 +81,7 @@ export function renderWorkspace() {
     <button id="focusMode" aria-pressed="${preference("focus")}">${preference("focus")?"Exit focus":"Focus"}</button>
     <button id="resumeNote" aria-expanded="${!!readLocal<string>(projectKey(ui.current.slug,"leftOff"))}">Where I left off</button>
     <button id="operationHistory">History &amp; Undo</button>
+    <button id="provenanceVerify">Verify provenance</button>
     <span class="timer" id="timer" title="Session">00:00</span>
     <button id="bellBtn" aria-label="Notifications" aria-expanded="${ui.bellOpen}">Notifications${unreadCount(ui.notifications) ? ` <span class="badge bellBadge">${unreadCount(ui.notifications)}</span>` : ""}</button>
   </header>
@@ -134,6 +136,7 @@ export function renderWorkspace() {
   bindFiles(fileScroll);
   bindFileMenu();
   app.querySelector<HTMLButtonElement>("#operationHistory")!.onclick = openHistory;
+  app.querySelector<HTMLButtonElement>("#provenanceVerify")!.onclick = openProvenance;
   bindSettings();
   bindPreview();
   bindNotifications();

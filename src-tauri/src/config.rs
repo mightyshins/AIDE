@@ -3,6 +3,7 @@ use std::path::{Component, Path, PathBuf};
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct Project { pub name: String, pub slug: String, pub root: String,
+    #[serde(default)] pub id: Option<uuid::Uuid>,
     #[serde(default)] pub accent: Option<String>,
     #[serde(default)] pub extra_roots: Vec<String> }
 
@@ -46,9 +47,13 @@ pub struct Checklist { #[serde(default)] pub path: Option<String>,
 pub struct Shared { pub root: String }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
+pub struct Provenance { #[serde(default)] pub enabled: bool }
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
 pub struct Config {
     pub schema_version: u32,
     pub project: Project,
+    #[serde(default)] pub provenance: Provenance,
     #[serde(default)] pub extra_roots: Vec<String>,
     #[serde(default)] pub shared: Option<Shared>,
     #[serde(default)] pub tabs: Vec<Tab>,
@@ -120,6 +125,9 @@ pub fn validate(cfg: &Config) -> Validation {
         v.errors.push("project.slug must be [a-z0-9-]".into());
     }
     if cfg.project.root.is_empty() { v.errors.push("project.root required".into()); }
+    if cfg.provenance.enabled && cfg.project.id.is_none() {
+        v.errors.push("project.id UUID required when provenance is enabled".into());
+    }
     let root = PathBuf::from(&cfg.project.root);
     let roots = whitelist_roots(cfg);
     if !root.exists() { v.warnings.push(format!("project.root missing (degraded): {}", cfg.project.root)); }
@@ -229,6 +237,13 @@ readonly = true
     #[test] fn good_config_validates() {
         let (_, v) = parse_and_validate(GOOD).unwrap();
         assert!(v.ok, "{:?}", v.errors);
+    }
+    #[test] fn provenance_requires_explicit_project_uuid() {
+        let (mut cfg, _) = parse_and_validate(GOOD).unwrap();
+        cfg.provenance.enabled = true;
+        assert!(!validate(&cfg).ok);
+        cfg.project.id = Some(uuid::Uuid::new_v4());
+        assert!(validate(&cfg).ok);
     }
     #[test] fn escape_refused() {
         let bad = GOOD.replace("LoreCodex\"\nkind", "..\\\\secret\"\nkind");

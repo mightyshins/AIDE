@@ -49,7 +49,7 @@ fn relative_to_root(path: &Path, root: &Path) -> Option<PathBuf> {
 }
 
 #[cfg(windows)]
-fn replace_file_atomic(source: &Path, destination: &Path) -> Result<(), String> {
+pub(crate) fn replace_file_atomic(source: &Path, destination: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH};
     let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -59,12 +59,12 @@ fn replace_file_atomic(source: &Path, destination: &Path) -> Result<(), String> 
 }
 
 #[cfg(not(windows))]
-fn replace_file_atomic(source: &Path, destination: &Path) -> Result<(), String> {
+pub(crate) fn replace_file_atomic(source: &Path, destination: &Path) -> Result<(), String> {
     std::fs::rename(source, destination).map_err(|e| format!("Atomic replacement failed: {e}"))
 }
 
 #[cfg(windows)]
-fn move_no_replace(source: &Path, destination: &Path) -> Result<(), std::io::Error> {
+pub(crate) fn move_no_replace(source: &Path, destination: &Path) -> Result<(), std::io::Error> {
     use std::os::windows::ffi::OsStrExt;
     use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
     let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -75,7 +75,7 @@ fn move_no_replace(source: &Path, destination: &Path) -> Result<(), std::io::Err
 }
 
 #[cfg(not(windows))]
-fn move_no_replace(source: &Path, destination: &Path) -> Result<(), std::io::Error> {
+pub(crate) fn move_no_replace(source: &Path, destination: &Path) -> Result<(), std::io::Error> {
     let meta = std::fs::symlink_metadata(source)?;
     if meta.is_file() {
         std::fs::hard_link(source, destination)?;

@@ -25,6 +25,7 @@ pub fn run() {
             filesystem::managed::routed::history::recover_operation,
             filesystem::managed::routed::history::cleanup_operations,
             filesystem::managed::routed::history::retire_operations,
+            provenance::verify_provenance,
             commands::handoff::attach_outgoing,
             commands::handoff::handoff_references,
             commands::workspace::choose_workspace,

@@ -1,3 +1,4 @@
+pub(crate) mod deploy_plan;
 pub(crate) mod checklist;
 pub(crate) mod checklist_setup;
 pub(crate) mod files;

@@ -18,8 +18,8 @@ pub fn deploy_dry_run(
     jobs::deploy_dry_run(&find_config(&slug)?, &name, stamp)
 }
 #[tauri::command]
-pub fn deploy_run(slug: String, name: String, stamp: Option<String>) -> Result<JobInfo, String> {
-    jobs::deploy_run(&find_config(&slug)?, &name, stamp)
+pub fn deploy_run(slug: String, name: String, dry_run_id: String, stamp: Option<String>) -> Result<JobInfo, String> {
+    jobs::deploy_run(&find_config(&slug)?, &name, dry_run_id, stamp)
 }
 #[tauri::command]
 pub fn list_jobs(slug: String) -> Vec<JobInfo> {

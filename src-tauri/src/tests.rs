@@ -116,3 +116,48 @@ fn milestone_name_parse() {
     assert!(milestone_files(Path::new("/nonexistent-aide-test")).is_empty());
 }
 
+
+mod m15f {
+    use crate::config::parse_and_validate;
+    use crate::services::checklist::project_state;
+    use std::{fs, path::PathBuf};
+
+    struct Workspace(PathBuf);
+
+    impl Drop for Workspace {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn existing_project_checklist_locations_and_response() {
+        for relative in ["TODO.md", "AIDE/TODO.md"] {
+            let root = std::env::temp_dir().join(format!("aide-m15f-{}", uuid::Uuid::new_v4()));
+            fs::create_dir(&root).unwrap();
+            let workspace = Workspace(root);
+            let todo = workspace.0.join(relative);
+            fs::create_dir_all(todo.parent().unwrap()).unwrap();
+            let original = "# TODO\n\n## Now\n\n- [x] Finished\n- [ ] Continue\n";
+            fs::write(&todo, original).unwrap();
+            let mut config = format!(
+                "schema_version = 1\n[project]\nname = 'Fixture'\nslug = 'fixture'\nroot = '{}'
+",
+                workspace.0.display()
+            );
+            if relative == "AIDE/TODO.md" {
+                fs::write(workspace.0.join("TODO.md"), "- [ ] Wrong file").unwrap();
+                config.push_str("[checklist]\npath = 'AIDE/TODO.md'\n");
+            }
+            let (cfg, validation) = parse_and_validate(&config).unwrap();
+            assert!(validation.ok, "{:?}", validation.errors);
+            let state = serde_json::to_value(project_state(&cfg, None)).unwrap();
+            assert_eq!(state["slug"], "fixture");
+            assert_eq!(state["todo_exists"], true);
+            assert_eq!(state["source_label"], relative);
+            assert_eq!(state["done"], 1);
+            assert_eq!(state["next"], "Continue");
+            assert_eq!(fs::read_to_string(&todo).unwrap(), original);
+        }
+    }
+}

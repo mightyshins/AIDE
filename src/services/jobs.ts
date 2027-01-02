@@ -110,7 +110,7 @@ function demoJob(label: string, onDone?: () => void) {
   }, 800);
 }
 
-export async function startJob(cmd: string, name: string, demoDone?: () => void) {
+export async function startJob(cmd: string, name: string, demoDone?: () => void, dryRunId?: string) {
   if(busyJob(name))return;
   const slug=ui.current.slug;
   const key=jobKey(name);
@@ -118,7 +118,7 @@ export async function startJob(cmd: string, name: string, demoDone?: () => void)
   bindJobRows();
   try {
     if (ui.invokeFn) {
-      const job = await ui.invokeFn(cmd, { slug: ui.current.slug, name, stamp: localStamp() }) as JobInfo;
+      const job = await ui.invokeFn(cmd, { slug, name, stamp: localStamp(), dryRunId }) as JobInfo;
       if(slug!==ui.current.slug)return;
       ui.jobs = [job, ...ui.jobs.filter((j) => j.id !== job.id)];
       setToast(`${name} running. Log ${job.log_name}`, "success");

@@ -13,6 +13,7 @@ static FILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 pub(crate) struct Files<'a> {
     cfg: &'a Config,
     journal: Journal,
+    provenance: Option<crate::provenance::Route>,
     _guard: std::sync::MutexGuard<'static, ()>,
 }
 
@@ -44,10 +45,42 @@ impl<'a> Files<'a> {
 
     fn begin(cfg: &'a Config, journal: Journal) -> Result<Self, String> {
         let guard = FILE_LOCK.lock().map_err(|_| "Restart AIDE before changing files.")?;
-        if let Some(error) = journal.read().map_err(blocked)?.degraded {
-            return Err(blocked(error));
+        let replay = journal.read().map_err(blocked)?;
+        if let Some(error) = replay.degraded.as_ref() {
+            return Err(blocked(error.clone()));
         }
-        Ok(Self { cfg, journal, _guard: guard })
+        let provenance = crate::provenance::Route::open(cfg).map_err(blocked)?;
+        if let Some(route) = &provenance { route.sync(&replay, &cfg.project.slug).map_err(blocked)?; }
+        Ok(Self { cfg, journal, provenance, _guard: guard })
+    }
+
+    pub(crate) fn record_step(&self, id: Uuid, step: Step) -> Result<(), String> {
+        self.journal.append(id, step)?;
+        if let Some(route) = &self.provenance {
+            route.sync(&self.journal.read()?, &self.cfg.project.slug)?;
+        }
+        Ok(())
+    }
+
+    fn record_plan(&self, plan: Plan) -> Result<Uuid, String> {
+        let id = self.journal.plan(plan)?;
+        if let Some(route) = &self.provenance {
+            route.sync(&self.journal.read()?, &self.cfg.project.slug)?;
+        }
+        Ok(id)
+    }
+
+    pub(crate) fn deploy_operation(&self, source: Target, destination: Target,
+            expected: EntryState, revision: String, reverses: Option<Uuid>, reason: &str) -> Result<Uuid, String> {
+        self.record_plan(Plan {
+            project: self.cfg.project.slug.clone(), artifact: None, revision: Some(revision),
+            action: if reverses.is_some() { Action::Undo } else { Action::Deploy },
+            source: Some(source), destination, reverses, expected: Some(expected),
+            actor: Actor { kind: Some("user".into()), tool: Some("AIDE Deploy".into()),
+                surface: Some("desktop".into()), ..Default::default() },
+            authority: "confirmed deployment or history undo".into(),
+            reason: reason.into(), classification: "remote recovery".into(),
+        })
     }
 
     fn plan(&self, action: Action, source: Target, destination: Target,
@@ -57,12 +90,13 @@ impl<'a> Files<'a> {
 
     fn plan_item(&self, action: Action, source: Option<Target>, destination: Target,
             expected: EntryState, reverses: Option<Uuid>, reason: &str) -> Result<Uuid, String> {
-        self.journal.plan(Plan {
+        self.record_plan(Plan {
             project: self.cfg.project.slug.clone(), artifact: None, revision: None,
             action: if reverses.is_some() { Action::Undo } else { action },
             source, destination, reverses,
             expected: Some(expected),
-            actor: Actor { id: None, kind: Some(if reason.ends_with("rollback") { "system" } else { "user" }.into()) }, authority: "file command".into(),
+            actor: Actor { id: None, kind: Some(if reason.ends_with("rollback") { "system" } else { "user" }.into()),
+                tool: Some("AIDE managed files".into()), model: None, surface: Some("desktop".into()) }, authority: "file command".into(),
             reason: reason.into(), classification: "recovery".into(),
         }).map_err(blocked)
     }
@@ -72,27 +106,27 @@ impl<'a> Files<'a> {
             || error.starts_with("Published ") || error.starts_with("Folder created")
             || error.contains("Check staging file") || error.contains("Check move state.");
         let step = if uncertain { Step::Uncertain(error.clone()) } else { Step::Failed(error.clone()) };
-        match self.journal.append(id, step) {
+        match self.record_step(id, step) {
             Ok(()) if !uncertain => error,
             Ok(()) => format!("{error} Check operation {id}."),
             Err(e) => format!("Check move state. {error} Could not record outcome for {id}: {e}"),
         }
     }
 
-    fn prepare(&self, id: Uuid, undo: Option<UndoReceipt>) -> Result<(), String> {
-        self.journal.append(id, Step::Prepared { undo }).map_err(blocked)
+    pub(crate) fn prepare(&self, id: Uuid, undo: Option<UndoReceipt>) -> Result<(), String> {
+        self.record_step(id, Step::Prepared { undo }).map_err(blocked)
     }
 
     fn finish(&self, path: &Path, undo: UndoReceipt, verify: impl FnOnce() -> Result<Target, String>) -> Result<(), String> {
         self.complete(undo.original, path, Some(undo), verify)
     }
 
-    fn complete(&self, id: Uuid, path: &Path, undo: Option<UndoReceipt>,
+    pub(crate) fn complete(&self, id: Uuid, path: &Path, undo: Option<UndoReceipt>,
                 verify: impl FnOnce() -> Result<Target, String>) -> Result<(), String> {
         let result = (|| -> Result<(), String> {
-            self.journal.append(id, Step::Committed { path: path.to_path_buf(), undo })?;
-            self.journal.append(id, Step::Verified(verify()?))?;
-            self.journal.append(id, Step::Recorded)
+            self.record_step(id, Step::Committed { path: path.to_path_buf(), undo })?;
+            self.record_step(id, Step::Verified(verify()?))?;
+            self.record_step(id, Step::Recorded)
         })();
         result.map_err(|e| format!("Change committed. Check {} and operation {id} before retrying: {e}", path.display()))
     }
@@ -265,7 +299,7 @@ impl<'a> Files<'a> {
 
     fn cancel(&self, plans: &[Uuid], message: &mut String) {
         for &id in plans {
-            if let Err(e) = self.journal.append(id, Step::Failed("Batch stopped before transfer.".into())) {
+            if let Err(e) = self.record_step(id, Step::Failed("Batch stopped before transfer.".into())) {
                 message.push_str(&format!(" Check pending journal operation {id}: {e}"));
             }
         }

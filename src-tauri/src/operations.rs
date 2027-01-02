@@ -71,6 +71,9 @@ pub(crate) enum Action {
 pub(crate) struct Actor {
     pub id: Option<String>,
     pub kind: Option<String>,
+    #[serde(default)] pub tool: Option<String>,
+    #[serde(default)] pub model: Option<String>,
+    #[serde(default)] pub surface: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
