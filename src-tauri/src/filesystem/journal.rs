@@ -14,7 +14,7 @@ const NAME: &str = "operations-v1.jsonl";
 const LOCK: &str = "operations-v1.lock";
 const LIMIT: usize = 1024 * 1024;
 
-fn single_link(file: &File) -> Result<(), String> {
+pub(crate) fn single_link(file: &File) -> Result<(), String> {
     #[cfg(windows)]
     let count = {
         use std::os::windows::io::AsRawHandle;

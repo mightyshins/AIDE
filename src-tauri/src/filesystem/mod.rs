@@ -159,7 +159,7 @@ fn nearest_existing_parent(path: &Path) -> Result<(PathBuf, PathBuf), String> {
     }
 }
 
-fn reject_link_components(path: &Path) -> Result<(), String> {
+pub(crate) fn reject_link_components(path: &Path) -> Result<(), String> {
     let mut current = PathBuf::new();
     for component in path.components() {
         current.push(component.as_os_str());
